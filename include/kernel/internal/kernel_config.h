@@ -1,0 +1,47 @@
+#ifndef KERNEL_INTERNAL_CONFIG_H
+#define KERNEL_INTERNAL_CONFIG_H
+
+/*
+ * Internal Kernel Configuration Defaults.
+ *
+ * Visibility: Layer 2 Kernel & Layer 3 Drivers (NEVER exposed to modos_app).
+ * Every option can be overridden at configure time via CMake (-DCONFIG_*=...).
+ */
+
+#ifndef CONFIG_TICK_HZ
+#define CONFIG_TICK_HZ 100
+#endif
+
+#ifndef CONFIG_MAX_TASKS
+#define CONFIG_MAX_TASKS 8
+#endif
+
+#ifndef CONFIG_TASK_STACK_SIZE
+#define CONFIG_TASK_STACK_SIZE 1024
+#endif
+
+#ifndef CONFIG_IDLE_STACK_SIZE
+#define CONFIG_IDLE_STACK_SIZE 256
+#endif
+
+#ifndef CONFIG_UART_IRQ_SAFE
+#define CONFIG_UART_IRQ_SAFE 1
+#endif
+
+#ifndef CONFIG_ENABLE_MPU
+#define CONFIG_ENABLE_MPU 0
+#endif
+
+#ifndef CONFIG_ENABLE_MMU
+#define CONFIG_ENABLE_MMU 0
+#endif
+
+#ifndef CONFIG_ENABLE_LOADER
+#define CONFIG_ENABLE_LOADER 0
+#endif
+
+#ifndef CONFIG_TICKLESS_IDLE
+#define CONFIG_TICKLESS_IDLE 0
+#endif
+
+#endif /* KERNEL_INTERNAL_CONFIG_H */
