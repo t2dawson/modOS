@@ -1,6 +1,9 @@
 #ifndef KERNEL_PUBLIC_TIME_H
 #define KERNEL_PUBLIC_TIME_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
 /*
  * Public Kernel API: Time & Sleep Services (Stage 2 Placeholder).
  *
@@ -12,4 +15,7 @@
  *   uint32_t os_get_ticks(void);
  */
 
+ #ifdef __cplusplus
+}
+#endif
 #endif /* KERNEL_PUBLIC_TIME_H */

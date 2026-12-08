@@ -9,6 +9,9 @@
  */
 typedef void (*os_task_fn_t)(void);
 
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Create a ready user task running `entry`; returns task ID (>= 1) or -1. */
 int os_task_create(os_task_fn_t entry);
 
@@ -17,4 +20,7 @@ int os_task_create(os_task_fn_t entry);
  * void os_task_yield(void);
  */
 
+#ifdef __cplusplus
+}
+#endif
 #endif /* KERNEL_PUBLIC_TASK_H */
