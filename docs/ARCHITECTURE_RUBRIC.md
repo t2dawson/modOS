@@ -7,9 +7,9 @@ Before finishing ANY code generation, module addition, or refactoring task in `m
 ## 1. Core Philosophies
 
 ### Philosophy 1 — "Everything is a module"
-- **Irreducible base + canonical `include/` contracts:** Only the canonical C interface contracts in `include/` and the irreducible Layer 0 hardware boot chain (`soc/startup.c` reset vector, `board/linker.ld` + `board_config.h`, `crt0` `.data`/`.bss` + `.mod_init`, and `arch` ISA flags) are permanent. Every implementation module across Layers 0–4 (`context.s`, `hal/cpu`, `hal/uart`, `kernel`, `scheduler`, `mm`, `alloc`, `drivers`, `app`, `loader`) is independently swappable **and removable**.
+- **Irreducible base + canonical `include/` contracts:** Only the canonical C interface contracts in `include/` and the irreducible Layer 0 hardware boot chain (`soc/startup.c` reset vector, `board/linker.ld` + `board_config.h`, `runtime` `.data`/`.bss` + `.mod_init` implementable in Assembly, C, C++20, or `#![no_std]` Rust, and `arch` ISA flags) are permanent. Every implementation module across Layers 0–4 (`context.s`, `hal/cpu`, `hal/uart`, `kernel`, `scheduler`, `mm`, `alloc`, `drivers`, `app`, `loader`) is independently swappable **and removable**.
 - **Declarative `.conf` & append-only modules:** Users can swap, add, or disable any module via `.conf` files (`-DMOD_CONFIG=configs/...`, `modos_include()`, `modos_add_module()`, `modos_define_*`) or CLI `-D` overrides without editing core `modOS` CMake scripts or source files. Every active module registers `MOD_MODULE_<UPPER_NAME>=1` in `${CMAKE_BINARY_DIR}/modos_inc/modos_autoconf.h`.
-- **Zero-overhead `MOD_*=none` & partial-HAL pass-throughs:** When `MOD_HAL=none` (or an individual HAL unit like `hal/uart` is omitted), `include/hal/*.h` provides `static inline` forwarding to `__arch_*` / `__soc_*` without building unused HAL objects. When `MOD_MM=none` or `MOD_ALLOC=none`, contracts expand to `static inline` no-ops. When `MOD_KERNEL=none`, `crt0` runs `.mod_init` and `device.h`/`io.h` bind directly with zero kernel or HAL libraries.
+- **Zero-overhead `MOD_*=none` & partial-HAL pass-throughs:** When `MOD_HAL=none` (or an individual HAL unit like `hal/uart` is omitted), `include/hal/*.h` provides `static inline` forwarding to `__arch_*` / `__soc_*` without building unused HAL objects. When `MOD_MM=none` or `MOD_ALLOC=none`, contracts expand to `static inline` no-ops. When `MOD_KERNEL=none`, `runtime` runs `.mod_init` and `device.h`/`io.h` bind directly with zero kernel or HAL libraries.
 - **Static & dynamic `.mod_init` registration:** `MOD_INIT_EARLY` (`.mod_init.1`), `MOD_INIT_DRIVER` (`.mod_init.2`), `MOD_INIT_SUBSYS` (`.mod_init.3`), and `.mod_init.4` (`APP` / `main()`) drive static boot order and emit `.mod_meta` (`mod_module_desc_t`) in `DYNAMIC` builds.
 - **Multi-language modules:** Modules across Layers 0–4 (outside `include/**/*.h` and `context.s`) can be written in C, C++20 (`-fno-exceptions -fno-rtti` + `concept` adapters), or `#![no_std]` Rust (`#[repr(C)]` + `staticlib` + `#[link_section = ".mod_init.*"]`) via `modos_add_module()`.
 
@@ -24,9 +24,9 @@ Before finishing ANY code generation, module addition, or refactoring task in `m
 
 Verify `#include` statements and per-layer `modos_inc/` include directories across `LAYER 0`..`4`:
 
-1. **Layer 0 (`arch/`, `soc/`, `boards/`, `crt`):**
-   - Stateless hardware registers, conditional assembly context switching (`context.s` omitted when `MOD_KERNEL != "rtos"`), vector tables, board clock/memory/linker maps, `boot_args_t`, and `crt0`. Strictly `STATIC`.
-   - **MUST NOT** `#include` anything from `hal/`, `kernel/`, `drivers/`, or `examples/`/`app/`. Allowed headers: `<stdint.h>`, `<stddef.h>`, `<stdbool.h>`, `include/arch/*.h` (`crt.h`, `irq.h`, `module_abi.h`), `modos_autoconf.h`, and Layer 0 headers.
+1. **Layer 0 (`arch/`, `soc/`, `boards/`, `runtime`):**
+   - Stateless hardware registers, conditional assembly context switching (`context.s` omitted when `MOD_KERNEL != "rtos"`), vector tables, board clock/memory/linker maps, `boot_args_t`, and `runtime` (Assembly, C, C++20, or `#![no_std]` Rust). Strictly `STATIC`.
+   - **MUST NOT** `#include` anything from `hal/`, `kernel/`, `drivers/`, or `examples/`/`app/`. Allowed headers: `<stdint.h>`, `<stddef.h>`, `<stdbool.h>`, `include/arch/*.h` (`runtime.h`, `irq.h`, `module_abi.h`), `modos_autoconf.h`, and Layer 0 headers.
    - **MUST NOT** contain OS locking primitives (mutexes/semaphores).
 2. **Layer 1 (`hal/`):**
    - Architecture-, SoC-, and board-agnostic hardware abstraction (`hal/cpu`, `hal/mem`, `hal/uart`), or `static inline` pass-throughs when omitted/`MOD_HAL=none`. Strictly `STATIC`.
@@ -47,7 +47,7 @@ Verify `#include` statements and per-layer `modos_inc/` include directories acro
 ## 3. Build-Time & Hardware Safety Rules
 
 - **Configure/Compile-Time Dependency & Privilege Guards:**
-  - Missing mandatory Layer 0 boot artifacts (`startup.c`, `linker.ld`, `board_config.h`, `crt0`, `arch` ISA flags) -> `FATAL_ERROR`
+  - Missing mandatory Layer 0 boot artifacts (`startup.c`, `linker.ld`, `board_config.h`, `runtime`, `arch` ISA flags) -> `FATAL_ERROR`
   - `DYNAMIC` modules without `CONFIG_ENABLE_LOADER=ON` or with `MOD_KERNEL == "none"` -> `FATAL_ERROR`
   - `MOD_KERNEL == "rtos"` without a valid scheduler, or active scheduler when `MOD_KERNEL != "rtos"` -> `FATAL_ERROR`
   - `mm`, `loader`, or `alloc` enabled when `MOD_KERNEL == "none"` -> `FATAL_ERROR`

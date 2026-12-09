@@ -141,7 +141,7 @@ macro(modos_add_board _path)
     modos_add_module("${_path}" LAYER 0 STATIC)
 endmacro()
 
-macro(modos_add_crt _path)
+macro(modos_add_runtime _path)
     modos_add_module("${_path}" LAYER 0 STATIC)
 endmacro()
 
@@ -359,17 +359,17 @@ function(modos_validate_config)
     endif()
 
     # 2. Mandatory Layer 0 irreducible boot chain
-    get_property(_has_arch  GLOBAL PROPERTY MODOS_HAS_ARCH)
-    get_property(_has_soc   GLOBAL PROPERTY MODOS_HAS_SOC)
-    get_property(_has_board GLOBAL PROPERTY MODOS_HAS_BOARD)
-    get_property(_has_crt   GLOBAL PROPERTY MODOS_HAS_CRT)
-    get_property(_ld_script GLOBAL PROPERTY MODOS_LINKER_SCRIPT)
-    get_property(_board_cfg GLOBAL PROPERTY MODOS_BOARD_CONFIG_H)
+    get_property(_has_arch    GLOBAL PROPERTY MODOS_HAS_ARCH)
+    get_property(_has_soc     GLOBAL PROPERTY MODOS_HAS_SOC)
+    get_property(_has_board   GLOBAL PROPERTY MODOS_HAS_BOARD)
+    get_property(_has_runtime GLOBAL PROPERTY MODOS_HAS_RUNTIME)
+    get_property(_ld_script   GLOBAL PROPERTY MODOS_LINKER_SCRIPT)
+    get_property(_board_cfg   GLOBAL PROPERTY MODOS_BOARD_CONFIG_H)
 
-    if(NOT _has_arch OR NOT _has_soc OR NOT _has_board OR NOT _has_crt)
+    if(NOT _has_arch OR NOT _has_soc OR NOT _has_board OR NOT _has_runtime)
         message(FATAL_ERROR
             "Incomplete Layer 0 boot chain: arch=${_has_arch}, soc=${_has_soc}, "
-            "board=${_has_board}, crt=${_has_crt}. All four Layer 0 modules are mandatory.")
+            "board=${_has_board}, runtime=${_has_runtime}. All four Layer 0 modules are mandatory.")
     endif()
     if(NOT _ld_script OR NOT EXISTS "${_ld_script}")
         message(FATAL_ERROR "Board module must provide an existing LINKER_SCRIPT (got '${_ld_script}').")

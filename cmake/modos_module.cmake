@@ -46,7 +46,7 @@ function(modos_init_layer_staging)
         file(WRITE "${_autoconf}" "/* Placeholder generated during CMake configure. */\n")
     endif()
 
-    # Layer 0: arch/crt.h only
+    # Layer 0: arch/*.h (runtime.h, irq.h, module_abi.h) only
     file(MAKE_DIRECTORY "${_inc_root}/layer0")
     file(CREATE_LINK "${CMAKE_SOURCE_DIR}/include/arch"
         "${_inc_root}/layer0/arch" SYMBOLIC)
@@ -62,7 +62,7 @@ function(modos_init_layer_staging)
     file(CREATE_LINK "${_autoconf}"
         "${_inc_root}/layer1/modos_autoconf.h" SYMBOLIC)
 
-    # Layer 2: arch/ (crt.h, irq.h, module_abi.h), hal/*.h, kernel/internal, kernel/public
+    # Layer 2: arch/ (runtime.h, irq.h, module_abi.h), hal/*.h, kernel/internal, kernel/public
     file(MAKE_DIRECTORY "${_inc_root}/layer2/kernel")
     file(CREATE_LINK "${CMAKE_SOURCE_DIR}/include/arch"
         "${_inc_root}/layer2/arch" SYMBOLIC)
@@ -420,10 +420,10 @@ function(modos_define_board)
     )
 endfunction()
 
-# Layer 0: C Runtime Startup (crt0, strictly STATIC).
-function(modos_define_crt)
+# Layer 0: Language-Agnostic Runtime Startup (Assembly, C, C++20, or Rust; strictly STATIC).
+function(modos_define_runtime)
     cmake_parse_arguments(ARG "" "NAME" "SOURCES;INCLUDE_DIRS" ${ARGN})
-    set_property(GLOBAL PROPERTY MODOS_HAS_CRT TRUE)
+    set_property(GLOBAL PROPERTY MODOS_HAS_RUNTIME TRUE)
     modos_define_module(
         NAME "${ARG_NAME}"
         LAYER 0

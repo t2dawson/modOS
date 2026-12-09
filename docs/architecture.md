@@ -21,11 +21,11 @@ Layer 2: Kernel Core (kernel/: boot_rtos, sched_*, mm_*, vfs, hv)[modos_kernel]
 Layer 1: Hardware Abstraction (hal/cpu, hal/uart, or inline)    [modos_hal]
    |  #include "hal/*.h" + Layer 0 arch/soc/board headers
    v
-Layer 0: Silicon & Startup (arch/, soc/, boards/, crt)          [modos_arch]
+Layer 0: Silicon & Startup (arch/, soc/, boards/, runtime)      [modos_arch]
 ```
 
 Each layer supports multiple independent modules rather than monolithic per-layer blobs:
-- **Layer 0:** `arch`, `soc`, `board`, `crt`
+- **Layer 0:** `arch`, `soc`, `board`, `runtime`
 - **Layer 1:** `hal/cpu`, `hal/uart`, `hal/mem`
 - **Layer 2:** `kernel/boot_rtos`, `kernel/boot_baremetal`, `kernel/sched_rr`, `kernel/sched_composite`, `kernel/mm_sv39`, `kernel/vfs`, `kernel/hv`, `kernel/alloc`
 - **Layer 3:** `drivers/*` (e.g., `drivers/uart_lm3s`)
@@ -45,8 +45,8 @@ In `modOS`, **"Everything is a module"** means only the canonical `include/` C i
 
 1. **`soc/startup.c` reset vector:** Provides the architectural vector table / reset entry required by silicon to begin executing after reset.
 2. **`board/linker.ld` + `board_config.h`:** Defines physical Flash/RAM regions, clock frequencies, and `.mod_init.*` section placement.
-3. **`crt0` (`.data`/`.bss` + `.mod_init`):** Copies `.data` from ROM/Flash to SRAM, zeroes `.bss`, runs `.mod_init.*`, and hands off `boot_args_t` to weak `os_boot_entry(args)` (or invokes weak `main()` directly when `MOD_KERNEL=none`).
-   - *Why `crt0` stays separate from `Reset_Handler`:* Decoupling `crt0` from the hardware reset vector allows future **non-XIP RAM-loaded targets** (where a bootloader or ELF loader loads the image directly into RAM before jumping to `crt0`) to reuse the exact same runtime setup. `crt0` itself may be written in Assembly, C, C++20, or Rust.
+3. **`runtime` (`.data`/`.bss` + `.mod_init`):** Copies `.data` from ROM/Flash (`_sidata`) to SRAM (`_sdata.._edata`), zeroes `.bss` (`_sbss.._ebss`), runs `.mod_init.*`, and hands off `boot_args_t` to weak `os_boot_entry(args)` (or invokes weak `main()` directly when `MOD_KERNEL=none`). All canonical linker symbols (`_sidata`, `_sdata`, `_edata`, `_sbss`, `_ebss`, `_estack`, `__mod_init_start`, `__mod_init_end`) live in `include/arch/runtime.h`.
+   - *Why `runtime` stays separate from `Reset_Handler`:* Decoupling `runtime` from the hardware reset vector allows future **non-XIP RAM-loaded targets** (where a bootloader or ELF loader loads the image directly into RAM before jumping to `runtime`) to reuse the exact same runtime setup. `runtime` itself may be written in Assembly, C, C++20, or `#![no_std]` Rust.
 4. **`arch` ISA flags:** Target compiler/linker ABI flags (`CPU_FLAGS`, e.g., `-mcpu=cortex-m3 -mthumb`).
 
 ### Combinatorial Matrix of Removable Modules
@@ -57,7 +57,7 @@ Every implementation module above the irreducible boot chain is independently sw
 | :--- | :--- | :--- | :--- |
 | **Context Switch** | `context.s` | Built into `modos_arch` for task switching | Omitted in `MOD_KERNEL=none` and `baremetal` |
 | **Granular HAL** | `MOD_HAL` / `hal/cpu`, `hal/uart` | Builds active HAL units into `libmodos_hal.a` | Omitting `hal/uart` while keeping `hal/cpu` turns `include/hal/hal_uart.h` into a `static inline` pass-through to `__soc_uart_*`; `MOD_HAL=none` removes `libmodos_hal.a` entirely |
-| **Kernel** | `MOD_KERNEL` | `rtos` or `baremetal` builds `libmodos_kernel.a` | `MOD_KERNEL=none`: `crt0` runs `.mod_init` and `device.h` / `io.h` bind via `static inline` so `Layer 0 + drivers + app` runs with zero kernel or HAL |
+| **Kernel** | `MOD_KERNEL` | `rtos` or `baremetal` builds `libmodos_kernel.a` | `MOD_KERNEL=none`: `runtime` runs `.mod_init` and `device.h` / `io.h` bind via `static inline` so `Layer 0 + drivers + app` runs with zero kernel or HAL |
 | **Scheduler** | `MOD_SCHEDULER` | `rr`, `composite`, or custom `MOD_SCHEDULER_SRC` | `MOD_SCHEDULER=none`: valid in `baremetal` and `none` |
 | **Memory Mgmt** | `MOD_MM` | `mpu` or `mmu` (`Sv39`) enforcement | `MOD_MM=none`: `hal_mem_init()` / `hal_mem_switch()` expand to `static inline` no-ops |
 | **Allocator** | `MOD_ALLOC` | Page/slab/heap via `include/kernel/internal/alloc.h` | `MOD_ALLOC=none`: static compile-time pools only (`static inline` no-ops) |
@@ -78,13 +78,13 @@ When a module or sub-module is disabled (`MOD_HAL=none`, `hal/uart` omitted, `MO
 `modOS` supports three execution tiers:
 1. **`MOD_KERNEL=rtos`:** Full kernel boot (`kernel/boot_rtos/`) + pluggable scheduler (`kernel/sched_rr/`, etc.) + conditional `context.s` + optional `mm`/`alloc`/`userspace`/`loader`.
 2. **`MOD_KERNEL=baremetal`:** Kernel services (`kernel/device/`, `kernel/io/`, optional `mm`/`alloc`) with `kernel/boot_baremetal/` invoking `main()` -> `hal_cpu_idle()`, without a scheduler or `context.s`.
-3. **`MOD_KERNEL=none`:** Irreducible Layer 0 + `crt0` `.mod_init` + direct `main()`. Zero kernel, zero scheduler, and zero HAL libraries (when HAL modules are omitted).
+3. **`MOD_KERNEL=none`:** Irreducible Layer 0 + `runtime` `.mod_init` + direct `main()`. Zero kernel, zero scheduler, and zero HAL libraries (when HAL modules are omitted).
 
 The **exact same 5-layer bottom-up DAG** scales across six OS paradigms without adding extra vertical layers:
 
 | Paradigm | Configuration Shape | How the 5-Layer DAG Maps |
 | :--- | :--- | :--- |
-| **1. Bare-Metal Firmware** | `MOD_KERNEL=none`, `MOD_HAL=none` | Single execution context; `crt0` runs `.mod_init` and calls `main()` with `static inline` pass-throughs. |
+| **1. Bare-Metal Firmware** | `MOD_KERNEL=none`, `MOD_HAL=none` | Single execution context; `runtime` runs `.mod_init` and calls `main()` with `static inline` pass-throughs. |
 | **2. Unikernel** | `MOD_KERNEL=rtos` or `baremetal`, `MOD_MM=none`, `CONFIG_USERSPACE=OFF` | Single address space, direct function calls across `include/kernel/public/*.h`, dead code stripped by linker. |
 | **3. Preemptive RTOS** | `MOD_KERNEL=rtos`, `MOD_SCHEDULER=rr` (or `composite`) | `boot_rtos` + pluggable scheduler + deterministic `PendSV`/trap context switch in Layer 0/1. |
 | **4. Full Monolithic OS** | `MOD_KERNEL=rtos`, `MOD_MM=mm_sv39`, `VFS`, `CONFIG_ENABLE_LOADER=ON` | Layer 2 hosts `Sv39` MMU, `VFS`, and ELF `loader`; Layer 3 runs in-kernel drivers; Layer 4 runs isolated user ELFs. |
@@ -99,7 +99,7 @@ The **exact same 5-layer bottom-up DAG** scales across six OS paradigms without 
 
 ```text
 Reset_Handler (passes boot_args_t *args; NULL on Cortex-M3)
-  -> crt0 (.data copy, .bss zero)
+  -> runtime (.data copy from _sidata, .bss zero)
   -> .mod_init.1 (MOD_INIT_EARLY)
   -> .mod_init.2 (MOD_INIT_DRIVER)
   -> .mod_init.3 (MOD_INIT_SUBSYS)
@@ -128,7 +128,7 @@ The permanent contracts in `include/` lock in key ABI invariants before Stage 2+
 - **Architecture-Width Types:** Uses `uintptr_t`, `size_t`, and configurable `mod_tick_t` (32-bit by default, or 64-bit via `CONFIG_64BIT_TICKS`) across 32-bit Cortex-M, 32/64-bit RISC-V, and x86_64.
 - **Weak Arch-to-Kernel Hooks & Early Boot Forwarding:**
   - Standardized weak hooks (`__arch_on_tick`, `__arch_on_reschedule`, `__arch_on_syscall`) keep Layer 0 trap handlers decoupled from Layer 2 policies.
-  - `boot_args_t` (`include/arch/crt.h`) forwards early bootloader/hypervisor registers (e.g., DTB address or hypervisor boot arguments) from `Reset_Handler` -> `crt0` -> `os_boot_entry(args)`.
+  - `boot_args_t` (`include/arch/runtime.h`) forwards early bootloader/hypervisor registers (e.g., DTB address or hypervisor boot arguments) from `Reset_Handler` -> `runtime` -> `os_boot_entry(args)`.
 
 ---
 

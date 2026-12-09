@@ -13,7 +13,7 @@
  * Dual-mode registration:
  *   - STATIC build (!MODOS_BUILD_DYNAMIC): emits function pointers into
  *     numbered linker sections (.mod_init.1 .. .mod_init.4) gathered via
- *     KEEP(*(SORT(.mod_init.*))) and executed by crt0 before os_boot_entry().
+ *     KEEP(*(SORT(.mod_init.*))) and executed by the Layer 0 runtime before os_boot_entry().
  *   - DYNAMIC build (MODOS_BUILD_DYNAMIC): emits a mod_module_desc_t metadata
  *     descriptor into .mod_meta so the ELF loader can discover and initialize
  *     relocatable modules at runtime without modifying module source code.

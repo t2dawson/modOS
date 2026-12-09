@@ -67,7 +67,7 @@ modos_add_module(<path> [LAYER <0..4>] [STATIC|DYNAMIC])
   - `modos_add_arch(<path>)` -> `modos_add_module(<path> LAYER 0 STATIC)`
   - `modos_add_soc(<path>)` -> `modos_add_module(<path> LAYER 0 STATIC)`
   - `modos_add_board(<path>)` -> `modos_add_module(<path> LAYER 0 STATIC)`
-  - `modos_add_crt(<path>)` -> `modos_add_module(<path> LAYER 0 STATIC)`
+  - `modos_add_runtime(<path>)` -> `modos_add_module(<path> LAYER 0 STATIC)`
   - `modos_add_hal(<path>)` -> `modos_add_module(<path> LAYER 1 STATIC)`
   - `modos_add_kernel(<path> [STATIC|DYNAMIC])` -> `modos_add_module(<path> LAYER 2 <mode>)` (defaults to `STATIC`)
   - `modos_add_static_driver(<path>)` -> `modos_add_module(<path> LAYER 3 STATIC)`
@@ -87,7 +87,7 @@ Whether a module links **`STATIC`** directly into `kernel.elf` (via `.mod_init.*
 
 | Layer | Modules | Permitted Deployment | Rationale |
 | :--- | :--- | :--- | :--- |
-| **Layer 0** (`arch/`, `soc/`, `boards/`, `crt`) | Silicon, vectors, CRT0, `context.s` | **Strictly `STATIC`** | Required before any loader exists; compile-time `static inline` pass-throughs handle removal. |
+| **Layer 0** (`arch/`, `soc/`, `boards/`, `runtime`) | Silicon, vectors, runtime, `context.s` | **Strictly `STATIC`** | Required before any loader exists; compile-time `static inline` pass-throughs handle removal. |
 | **Layer 1** (`hal/`) | `hal/cpu`, `hal/uart`, `hal/mem` | **Strictly `STATIC`** | Bootstrap dependency for kernel/loader; dynamic loading would cause bootstrap deadlocks. |
 | **Layer 2** (`kernel/`) | `boot_*`, `sched_*`, `mm_*`, `alloc_*`, `vfs`, `hv` | **`STATIC` default** (opt-in `ALLOW_DYNAMIC TRUE`) | Core boot/MM/scheduler are static; optional subsystems (e.g., `vfs`, filesystems) may opt into `ALLOW_DYNAMIC TRUE`. |
 | **Layer 3** (`drivers/`) | Device & bus drivers | **`STATIC` or `DYNAMIC`** | Linked into `kernel.elf` via `.mod_init.2` or built into `build/rootfs/modules/` via `.mod_meta`. |
@@ -97,7 +97,7 @@ Whether a module links **`STATIC`** directly into `kernel.elf` (via `.mod_init.*
 
 `modOS` validates all module combinations before code compiles:
 
-1. **Mandatory Layer 0 boot artifacts:** Missing `soc/startup.c` reset vector, `board/linker.ld` + `board_config.h`, `crt0`, or `arch` ISA flags fails at configure time.
+1. **Mandatory Layer 0 boot artifacts:** Missing `soc/startup.c` reset vector, `board/linker.ld` + `board_config.h`, `runtime`, or `arch` ISA flags fails at configure time.
 2. **Kernel-mode & Layer 2 consistency:** Setting `MOD_KERNEL == "none"` while any Layer 2 kernel module is active fails with `FATAL_ERROR`. Any `DYNAMIC` module requires `CONFIG_ENABLE_LOADER=ON` and `MOD_KERNEL != "none"`.
 3. **Kernel & scheduler pairing:** `MOD_KERNEL == "rtos"` requires a valid scheduler (`MOD_SCHEDULER != "none"` and existing source); selecting a scheduler when `MOD_KERNEL != "rtos"` fails.
 4. **Privilege & memory isolation (`CONFIG_USERSPACE=ON`):** Requires an active `mm` module (`MOD_MM != "none"`) paired with hardware support (`ARCH_HAS_MPU` or `ARCH_HAS_MMU`), and physically blocks Layer 4 from including Layer 0/1 headers.

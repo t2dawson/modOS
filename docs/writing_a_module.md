@@ -13,7 +13,7 @@ Every module directory's `CMakeLists.txt` registers itself using the unified `mo
 | `modos_define_arch` | Layer 0 | Architecture startup, trap/context primitives |
 | `modos_define_soc` | Layer 0 | SoC register maps and stateless peripheral helpers |
 | `modos_define_board` | Layer 0 | Board clock config, pinmux, linker script |
-| `modos_define_crt` | Layer 0 | C runtime initialization (`.data`/`.bss` + `.mod_init`) |
+| `modos_define_runtime` | Layer 0 | Language-agnostic runtime initialization (`.data`/`.bss` + `.mod_init`; Assembly, C, C++20, or `#![no_std]` Rust) |
 | `modos_define_hal` | Layer 1 | Hardware abstraction units (`hal/cpu`, `hal/uart`, `hal/mem`) |
 | `modos_define_kernel` | Layer 2 | Kernel core, boot, schedulers, `mm`, `alloc`, `vfs`, `hv` (supports `ALLOW_DYNAMIC TRUE`) |
 | `modos_define_driver` | Layer 3 | Device, bus, and filesystem drivers (`STATIC` or `DYNAMIC`) |

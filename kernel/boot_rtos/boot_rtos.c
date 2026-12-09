@@ -4,7 +4,7 @@
  * Layer boundary: Depends on Layer 1 HAL (hal_uart.h, hal_mem.h) and Layer 2
  * internal kernel contracts (config_check.h, boot.h, sched.h).
  *
- * Boot sequence (crt0 already copied .data/.bss and executed .mod_init.*):
+ * Boot sequence (Layer 0 runtime already copied .data/.bss and executed .mod_init.*):
  *   1. Initialize early-boot polled UART, memory protection, and scheduler.
  *   2. Invoke weak application main() if linked (optional if loader enabled).
  *   3. Start preemptive tick timer and launch the first ready task.

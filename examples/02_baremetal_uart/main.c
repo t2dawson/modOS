@@ -4,7 +4,7 @@
  * Layer boundary: Includes ONLY the public console contract (kernel/public/io.h).
  * Reports the active execution tier clearly via auto-generated modos_autoconf.h:
  *   - MOD_KERNEL=baremetal: runs under kernel/boot_baremetal/ -> hal_cpu_idle().
- *   - MOD_KERNEL=none:      runs directly from crt0 with zero kernel/HAL modules.
+ *   - MOD_KERNEL=none:      runs directly from Layer 0 runtime with zero kernel/HAL modules.
  */
 #include "kernel/public/io.h"
 

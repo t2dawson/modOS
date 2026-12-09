@@ -4,7 +4,7 @@
  * Layer boundary: Depends on Layer 1 HAL (hal_cpu.h, hal_mem.h, hal_uart.h)
  * and Layer 2 internal contracts (boot.h, config_check.h).
  *
- * Provides a scheduler-free firmware runtime: crt0 already ran .mod_init.*
+ * Provides a scheduler-free firmware runtime: Layer 0 runtime already ran .mod_init.*
  * driver hooks; this module initializes HAL UART/mem, calls weak main(), and
  * enters a low-power hal_cpu_idle() loop upon return.
  */

@@ -2,7 +2,7 @@
 
 **modOS** is a systems and embedded operating system built around one core philosophy: **"Everything is a module."**
 
-Only the canonical `include/` C interface contracts and the irreducible Layer 0 hardware boot chain (`soc/startup.c` reset vector, `board/linker.ld` + `board_config.h`, `crt0`, and `arch` ISA flags) are permanent. Every implementation module across Layers 0–4 (`context.s`, `hal/cpu`, `hal/uart`, `kernel`, `scheduler`, `mm`, `alloc`, `drivers`, `app`, `loader`) can be swapped, invented without editing core CMake scripts, written in **C, C++20, or `#![no_std]` Rust**, or **removed completely** (`MOD_HAL=none`, `MOD_KERNEL=none`, `MOD_MM=none`) via composable `.conf` files—with zero `#ifdef` spaghetti and zero function-call overhead.
+Only the canonical `include/` C interface contracts and the irreducible Layer 0 hardware boot chain (`soc/startup.c` reset vector, `board/linker.ld` + `board_config.h`, `runtime`, and `arch` ISA flags) are permanent. Every implementation module across Layers 0–4 (`context.s`, `hal/cpu`, `hal/uart`, `kernel`, `scheduler`, `mm`, `alloc`, `drivers`, `app`, `loader`) can be swapped, invented without editing core CMake scripts, written in **C, C++20, or `#![no_std]` Rust** (and `runtime` in Assembly, C, C++20, or `#![no_std]` Rust), or **removed completely** (`MOD_HAL=none`, `MOD_KERNEL=none`, `MOD_MM=none`) via composable `.conf` files—with zero `#ifdef` spaghetti and zero function-call overhead.
 
 ---
 
@@ -23,7 +23,7 @@ Layer 2: Kernel Core (kernel/: boot_*, sched_*, mm_*, vfs, hv) [modos_kernel]
 Layer 1: Hardware Abstraction (hal/cpu, hal/uart, or inline)      [modos_hal]
    |  C wrappers or static inline pass-throughs (MOD_HAL=none)
    v
-Layer 0: Silicon & Startup (arch/, soc/, boards/, crt)           [modos_arch]
+Layer 0: Silicon & Startup (arch/, soc/, boards/, runtime)       [modos_arch]
 ```
 
 ```text
@@ -31,7 +31,7 @@ modOS/
 ├── cmake/      # Unified module & .conf engine (modos_module.cmake, modos_config.cmake)
 ├── include/    # Canonical cross-layer C contracts (arch/, hal/, kernel/public/, kernel/internal/)
 ├── configs/    # Composable .conf presets (boards/, profiles/, lm3s6965_*.conf)
-├── arch/       # Layer 0: common/ (crt0), arm-cm3/ (startup.c, conditional context.s)
+├── arch/       # Layer 0: common/ (runtime), arm-cm3/ (startup.c, conditional context.s)
 ├── soc/        # Layer 0: SoC MMIO register maps & stateless primitives (lm3s6965/)
 ├── boards/     # Layer 0: board CMakeLists.txt, board_config.h, linker.ld (lm3s6965evb/)
 ├── hal/        # Layer 1: granular HAL modules (cpu/, mem/, uart/ — independently removable)

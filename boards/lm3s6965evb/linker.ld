@@ -2,8 +2,8 @@
  * Layer 0 Linker Script: TI LM3S6965EVB (256 KiB Flash, 64 KiB SRAM).
  *
  * Places the vector table at 0x00000000, followed by code/rodata and the
- * sorted .mod_init section in Flash. _etext marks the end of Flash contents
- * so .data's Flash load image (AT (_etext)) never overlaps .mod_init.
+ * sorted .mod_init section in Flash. _sidata marks the Flash load address
+ * (LMA) of .data right after .mod_init so sections never overlap.
  */
 ENTRY(Reset_Handler)
 
@@ -38,9 +38,10 @@ SECTIONS
         __mod_init_end = .;
         . = ALIGN(4);
         _etext = .;
+        _sidata = .;
     } > FLASH
 
-    .data : AT (_etext)
+    .data : AT (_sidata)
     {
         _sdata = .;
         *(.data*)

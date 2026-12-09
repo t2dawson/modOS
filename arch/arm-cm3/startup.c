@@ -1,7 +1,7 @@
 /*
  * Layer 0 Vector Table & Core Exception Dispatch (ARM Cortex-M3).
  *
- * Layer boundary: Includes only Layer 0 headers (include/arch/crt.h,
+ * Layer boundary: Includes only Layer 0 headers (include/arch/runtime.h,
  * include/arch/irq.h, and arch_cpu.h). Routes SysTick, PendSV (fallback), and
  * SVC through runtime callbacks and standardized weak arch-to-kernel hooks
  * without ever hardcoding Layer 2 scheduler or syscall symbols.
@@ -9,11 +9,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "arch/crt.h"
+#include "arch/runtime.h"
 #include "arch/irq.h"
 #include "arch_cpu.h"
-
-extern uint32_t _estack;
 
 void Default_Handler(void);
 __attribute__((noreturn)) void Reset_Handler(void);
@@ -59,7 +57,7 @@ void (*s_timer_cb)(void) = NULL;
 __attribute__((section(".isr_vector"), used))
 const uintptr_t vector_table[] = {
 	(uintptr_t)&_estack,        /* 0: Initial Main Stack Pointer (MSP). */
-	(uintptr_t)Reset_Handler,   /* 1: Reset -> forwards boot_args_t to crt0. */
+	(uintptr_t)Reset_Handler,   /* 1: Reset -> forwards boot_args_t to runtime. */
 	(uintptr_t)Default_Handler, /* 2: NMI. */
 	(uintptr_t)Default_Handler, /* 3: HardFault. */
 	(uintptr_t)Default_Handler, /* 4: MemManage. */
@@ -78,8 +76,8 @@ const uintptr_t vector_table[] = {
 
 __attribute__((noreturn)) void Reset_Handler(void)
 {
-	/* Cortex-M3 has no firmware DTB/hypervisor boot args; pass NULL to crt0. */
-	arch_c_runtime_init(NULL);
+	/* Cortex-M3 has no firmware DTB/hypervisor boot args; pass NULL to runtime. */
+	arch_runtime_init(NULL);
 }
 
 void SVC_Handler(void)
