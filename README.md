@@ -1,119 +1,94 @@
 # modOS — The Modular Operating System
 
-**modOS** is an embedded and systems operating system built around a single core philosophy: **"Everything is a module."**
+**modOS** is a systems and embedded operating system built around one core philosophy: **"Everything is a module."**
 
-Permanent, narrow C interface contracts live in `include/`, while every implementation layer (`crt0`, `arch`, `soc`, `board`, `hal`, `boot`, `scheduler`, `drivers`, `app`) is an independent, swappable CMake module (`modos_arch`, `modos_hal`, `modos_kernel`, `modos_drivers`, `modos_app`). Any layer can be mixed, matched, replaced out-of-tree, or disabled (including scheduler-free bare-metal execution via `-DMOD_KERNEL=none`) without editing core `modOS` source files.
+Only the canonical `include/` C interface contracts and the irreducible Layer 0 hardware boot chain (`soc/startup.c` reset vector, `board/linker.ld` + `board_config.h`, `crt0`, and `arch` ISA flags) are permanent. Every implementation module across Layers 0–4 (`context.s`, `hal/cpu`, `hal/uart`, `kernel`, `scheduler`, `mm`, `alloc`, `drivers`, `app`, `loader`) can be swapped, invented without editing core CMake scripts, written in **C, C++20, or `#![no_std]` Rust**, or **removed completely** (`MOD_HAL=none`, `MOD_KERNEL=none`, `MOD_MM=none`) via composable `.conf` files—with zero `#ifdef` spaghetti and zero function-call overhead.
 
 ---
 
-## 5-Layer Architecture
+## Architecture & Repository Layout
 
-`modOS` enforces a strict bottom-up dependency hierarchy with zero upward includes—validated at compile time via isolated per-layer include staging (`modos_inc/`):
+`modOS` enforces a strict 5-layer bottom-up dependency hierarchy with compile-time include isolation (`modos_inc/`):
 
 ```text
-+-------------------------------------------------------------------------+
-| Layer 4: Application (examples/, user apps)                 [modos_app] |
-|          Exposed ONLY to include/kernel/public/ (io.h, task.h, time.h)  |
-+-------------------------------------------------------------------------+
-                                    |
-                                    v
-+-------------------------------------------------------------------------+
-| Layer 3: Device Drivers (drivers/)                      [modos_drivers] |
-|          Auto-registered via MOD_INIT_DRIVER (.mod_init.2)              |
-+-------------------------------------------------------------------------+
-                                    |
-                                    v
-+-------------------------------------------------------------------------+
-| Layer 2: Kernel Core (kernel/)                           [modos_kernel] |
-|          boot/ (rtos or baremetal), sched/ (sched_rr.c), device.c, io.c |
-+-------------------------------------------------------------------------+
-                                    |
-                                    v
-+-------------------------------------------------------------------------+
-| Layer 1: Hardware Abstraction Layer (hal/)                  [modos_hal] |
-|          hal_cpu.c, hal_mem.c, hal_uart.c (arch/SoC-agnostic C wrappers)|
-+-------------------------------------------------------------------------+
-                                    |
-                                    v
-+-------------------------------------------------------------------------+
-| Layer 0: Silicon & Startup (arch/, soc/, boards/)          [modos_arch] |
-|          crt0.c, startup.c, context.s, MMIO regs, linker.ld, board.cmake|
-+-------------------------------------------------------------------------+
+Layer 4: Application (apps/*, examples/*)                         [modos_app]
+   |  include/kernel/public/*.h ONLY (direct call or SVC/ecall)
+   v
+Layer 3: Device Drivers (drivers/*)                           [modos_drivers]
+   |  Auto-registered via MOD_INIT_DRIVER (.mod_init.2 / .mod_meta)
+   v
+Layer 2: Kernel Core (kernel/: boot_*, sched_*, mm_*, vfs, hv) [modos_kernel]
+   |  Pluggable boot, schedulers, MM, allocators, or MOD_KERNEL=none
+   v
+Layer 1: Hardware Abstraction (hal/cpu, hal/uart, or inline)      [modos_hal]
+   |  C wrappers or static inline pass-throughs (MOD_HAL=none)
+   v
+Layer 0: Silicon & Startup (arch/, soc/, boards/, crt)           [modos_arch]
 ```
 
----
+```text
+modOS/
+├── cmake/      # Unified module & .conf engine (modos_module.cmake, modos_config.cmake)
+├── include/    # Canonical cross-layer C contracts (arch/, hal/, kernel/public/, kernel/internal/)
+├── configs/    # Composable .conf presets (boards/, profiles/, lm3s6965_*.conf)
+├── arch/       # Layer 0: common/ (crt0), arm-cm3/ (startup.c, conditional context.s)
+├── soc/        # Layer 0: SoC MMIO register maps & stateless primitives (lm3s6965/)
+├── boards/     # Layer 0: board CMakeLists.txt, board_config.h, linker.ld (lm3s6965evb/)
+├── hal/        # Layer 1: granular HAL modules (cpu/, mem/, uart/ — independently removable)
+├── kernel/     # Layer 2: boot_rtos/, boot_baremetal/, sched_rr/, device/, io/ (or MOD_KERNEL=none)
+├── drivers/    # Layer 3: auto-registered device drivers (.mod_init.2 / .mod_meta)
+├── examples/   # Layer 4: isolated user applications (modos_public_api / layer4 only)
+└── docs/       # Architecture, configuration, module authoring, and rubric docs
+```
 
-## Swappable Module & Config Quick Reference
+### Configurable OS Spectrum & Multi-Language Support
 
-| CMake Variable | Default | Description |
-| :--- | :--- | :--- |
-| `TARGET_BOARD` | `lm3s6965evb` | Selects board defaults (`board.cmake`, `board_config.h`, `linker.ld`). |
-| `MOD_KERNEL` | `rtos` | Kernel mode: `rtos` (preemptive scheduler) or `none` (bare-metal loop). |
-| `MOD_SCHEDULER` | `rr` | Scheduler variant under `kernel/sched/` (when `MOD_KERNEL=rtos`). |
-| `MOD_SCHEDULER_SRC` | `kernel/sched/sched_rr.c` | Out-of-tree override path for a custom scheduler `.c` module. |
-| `MOD_APP_DIR` | `examples/01_uart_multitask` | Path to Layer 4 application module directory (`modos_app`). |
-| `MOD_DRIVER_SRCS` | `drivers/uart_lm3s.c` | Semicolon-separated Layer 3 driver sources (empty = HAL fallback). |
-| `MOD_CRT_SRC`, `MOD_ARCH_DIR`, `MOD_SOC_DIR`, `MOD_BOARD_DIR`, `MOD_HAL_DIR`, `MOD_BOOT_SRC` | Board/repo defaults | Out-of-tree overrides for CRT0, CPU arch, SoC, board, HAL, and boot modules. |
-| `CONFIG_TICK_HZ`, `CONFIG_MAX_TASKS`, `CONFIG_TASK_STACK_SIZE`, `CONFIG_IDLE_STACK_SIZE`, `CONFIG_UART_IRQ_SAFE`, `CONFIG_ENABLE_MPU`, `CONFIG_ENABLE_MMU`, `CONFIG_ENABLE_LOADER`, `CONFIG_TICKLESS_IDLE` | `100`, `8`, `1024`, `256`, `1`, `0`, `0`, `0`, `0` | Kernel build-time configuration knobs guarded by `CMakeLists.txt` and `config_check.h`. |
+Without adding extra vertical layers, the same 5-layer DAG scales across **Bare-Metal Firmware** (`MOD_KERNEL=none`) → **Unikernel** → **Preemptive RTOS** → **Full Monolithic OS** (`Sv39` MMU + `VFS` + ELF loader) → **Microkernel** (`CONFIG_USERSPACE=ON` + `SVC`/`ecall` IPC) → **Type-1/2 Host Hypervisor & Guest VM**. Modules across Layers 0–4 can be written in **C**, **C++20** (`-fno-exceptions -fno-rtti` + `concept` adapters), or **`#![no_std]` Rust** (`#[repr(C)]` + `staticlib`) via `modos_add_module()`.
 
 ---
 
 ## Quick Start
 
-### 1. Prerequisites (Ubuntu / WSL2)
+### Prerequisites (Ubuntu / WSL2)
 
 ```bash
 sudo apt update
 sudo apt install -y gcc-arm-none-eabi cmake qemu-system-arm
 ```
 
-### 2. Clone & Build Default 2-Task RTOS Example
+### 1. Preemptive RTOS (`configs/lm3s6965_rtos.conf`)
 
 ```bash
-git clone <your-modos-repo-url> modOS
-cd modOS
-
-cmake -B build
+cmake -B build -DMOD_CONFIG=configs/lm3s6965_rtos.conf
 cmake --build build
-```
-
-Run on QEMU (`Ctrl-A` then `X` to exit):
-
-```bash
 qemu-system-arm -M lm3s6965evb -nographic -icount shift=3 -kernel build/kernel.elf
 ```
 
-Expected output:
+### 2. Bare-Metal Kernel Services (`configs/lm3s6965_baremetal.conf`)
 
-```text
-Task 1 running
-Task 1 running
-Task 2 running
-Task 2 running
-...
-```
-
-### 3. Build & Run in Bare-Metal (No-Kernel) Mode
-
-Swap out the RTOS boot/scheduler for `MOD_KERNEL=none` and build `examples/02_baremetal_uart`:
+Runs `MOD_KERNEL=baremetal` (HAL + `.mod_init` drivers + `main()` -> `hal_cpu_idle()`, no scheduler):
 
 ```bash
-cmake -B build_baremetal -DMOD_KERNEL=none -DMOD_APP_DIR=examples/02_baremetal_uart
-cmake --build build_baremetal
-qemu-system-arm -M lm3s6965evb -nographic -icount shift=3 -kernel build_baremetal/kernel.elf
+cmake -B build_bm -DMOD_CONFIG=configs/lm3s6965_baremetal.conf
+cmake --build build_bm
+qemu-system-arm -M lm3s6965evb -nographic -icount shift=3 -kernel build_bm/kernel.elf
 ```
 
-Expected output:
+### 3. Raw Zero-Kernel / Zero-HAL Mode (`configs/lm3s6965_raw.conf`)
 
-```text
-modOS bare-metal mode (MOD_KERNEL=none) running!
+Runs `MOD_KERNEL=none` and `MOD_HAL=none` via zero-overhead `static inline` header pass-throughs:
+
+```bash
+cmake -B build_raw -DMOD_CONFIG=configs/lm3s6965_raw.conf
+cmake --build build_raw
+qemu-system-arm -M lm3s6965evb -nographic -icount shift=3 -kernel build_raw/kernel.elf
 ```
 
 ---
 
 ## Documentation
 
-- [Architecture Guide](docs/architecture.md) — 5-layer isolation, `modos_inc/` compile-time staging, `.mod_init` linker sorting, and roadmap.
-- [Modules & Configuration Reference](docs/modules_and_config.md) — Every `MOD_*` override, `CONFIG_*` parameter, and build-time safety guard.
-- [Writing a Module](docs/writing_a_module.md) — Tutorials for custom schedulers, auto-registered Layer 3 drivers, and standalone applications.
+- [Architecture Guide](docs/architecture.md) — Unified layer module model, irreducible Layer 0 vs. full removability, OS spectrum, boot/dynamic lifecycle, ABI contracts, and C/C++20/Rust support.
+- [Modules & Configuration Reference](docs/modules_and_config.md) — Declarative `.conf` system, `modos_autoconf.h`, `MOD_*` / `CONFIG_*` / `ARCH_HAS_*` flags, and dependency/privilege guards.
+- [Writing a Module](docs/writing_a_module.md) — `MOD_FUNC_IMPL`, weak hooks, `sched_composite`, Layer 3 drivers, and C/C++20/Rust module tutorials.
 - [Architecture & Verification Rubric](docs/ARCHITECTURE_RUBRIC.md) — Design rules and pre-completion checklist. For any new modifications to `modOS`, run through `docs/ARCHITECTURE_RUBRIC.md` to ensure the rubric is met.

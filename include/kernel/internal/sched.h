@@ -6,15 +6,18 @@
 #include "hal/hal_cpu.h"
 #include "hal/hal_mem.h"
 #include "kernel/internal/kernel_config.h"
+#include "kernel/public/time.h"
 
 /*
- * Internal Kernel Contract: Scheduler & Task Control Block.
+ * Internal Kernel Contract: Scheduler, TCB & Policy Ops Table.
  *
  * Visibility: Layer 2 Kernel-only (NEVER exposed to modos_app).
  *
- * Invariant: `sp` MUST remain at offset 0 of `tcb_t` because architecture
- * assembly context-switch handlers (e.g., PendSV_Handler) load and store the
- * task stack pointer directly via `[tcb_ptr]`.
+ * ABI invariants:
+ *   - `sp` MUST remain at offset 0 of `tcb_t` so assembly context-switch
+ *     handlers (e.g., PendSV_Handler) load/store task SP directly via `[tcb_ptr]`.
+ *   - `mem` carries MPU stack bounds or MMU page-table roots.
+ *   - `sched_priv` is an opaque scratch word for pluggable/composite schedulers.
  */
 typedef enum {
 	TASK_UNUSED = 0,
@@ -22,13 +25,26 @@ typedef enum {
 	TASK_BLOCKED
 } task_state_t;
 
-typedef struct {
-	uintptr_t *sp;       /* Offset 0: saved stack pointer for context switch. */
-	uint8_t id;          /* Task slot index (0 = idle, 1..N = user tasks). */
-	mem_domain_t mem;    /* Architecture-neutral memory protection descriptor. */
-	task_state_t state;  /* Current lifecycle state. */
-	uint32_t wake_tick;  /* Target tick for Stage 2 timed sleep. */
+typedef struct tcb {
+	uintptr_t *sp;        /* Offset 0: saved stack pointer for context switch. */
+	uint8_t id;           /* Task slot index (0 = idle, 1..N = user tasks). */
+	mem_domain_t mem;     /* Architecture-neutral memory protection descriptor. */
+	task_state_t state;   /* Current lifecycle state. */
+	mod_tick_t wake_tick; /* Target tick for Stage 2 timed sleep. */
+	uintptr_t sched_priv; /* Opaque per-task metadata for custom schedulers. */
 } tcb_t;
+
+/*
+ * Opt-in policy vtable for pluggable adapters and hierarchical composite
+ * schedulers (sched_composite) chaining multiple policies (e.g., RT -> OTHER).
+ */
+typedef struct sched_ops {
+	const char *name;
+	void (*init)(void);
+	int (*enqueue)(tcb_t *task);
+	tcb_t *(*pick_next)(void);
+	void (*on_tick)(tcb_t *current);
+} sched_ops_t;
 
 void sched_init(void);
 int sched_create_task(hal_task_entry_t entry);

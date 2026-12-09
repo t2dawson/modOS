@@ -1,21 +1,28 @@
 #ifndef KERNEL_PUBLIC_TIME_H
 #define KERNEL_PUBLIC_TIME_H
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+#include <stdint.h>
+
+#include "modos_autoconf.h"
+
 /*
- * Public Kernel API: Time & Sleep Services (Stage 2 Placeholder).
+ * Public Kernel API: Time & Sleep Services.
  *
  * Visibility: Layer 3 Drivers and Layer 4 User Applications (modos_app).
  *
- * Reserved for Stage 2 implementation:
- *   #include <stdint.h>
+ * mod_tick_t scales to 64-bit when CONFIG_64BIT_TICKS=1 (avoiding 32-bit tick
+ * wrap-around on long-running systems) and stays 32-bit on compact MCUs.
+ */
+#if defined(CONFIG_64BIT_TICKS) && CONFIG_64BIT_TICKS
+typedef uint64_t mod_tick_t;
+#else
+typedef uint32_t mod_tick_t;
+#endif
+
+/*
+ * Stage 2 placeholders:
  *   void os_sleep_ms(uint32_t ms);
- *   uint32_t os_get_ticks(void);
+ *   mod_tick_t os_get_ticks(void);
  */
 
- #ifdef __cplusplus
-}
-#endif
 #endif /* KERNEL_PUBLIC_TIME_H */

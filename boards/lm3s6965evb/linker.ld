@@ -5,7 +5,7 @@
  * sorted .mod_init section in Flash. _etext marks the end of Flash contents
  * so .data's Flash load image (AT (_etext)) never overlaps .mod_init.
  */
-ENTRY(arch_c_runtime_init)
+ENTRY(Reset_Handler)
 
 MEMORY
 {

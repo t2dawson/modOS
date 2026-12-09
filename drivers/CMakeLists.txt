@@ -1,19 +1,9 @@
-# Layer 3 Device Drivers Module (modos_drivers)
+# Layer 3 Device Driver Module: LM3S6965 UART0 (uart_lm3s)
 #
-# Layer 3 boundary: Compiles swappable driver sources (MOD_DRIVER_SRCS) that
-# auto-register via .mod_init.2 using Layer 2 device/module contracts and Layer 1
-# HAL primitives. When MOD_DRIVER_SRCS is empty, no library is created and
-# os_puts() falls back to hal_uart_puts().
+# Deployment mode (STATIC vs DYNAMIC) is controlled strictly by .conf via
+# modos_add_static_driver() or modos_add_dynamic_driver(). Defaults ALLOW_DYNAMIC TRUE.
 
-if(MOD_DRIVER_SRCS)
-    add_library(modos_drivers STATIC ${MOD_DRIVER_SRCS})
-
-    target_include_directories(modos_drivers PRIVATE
-        "${_MOD_INC_ROOT}/kernel_internal"
-        "${_MOD_INC_ROOT}/kernel_public"
-        "${_MOD_INC_ROOT}/hal"
-        "${_MOD_BOARD_DIR}"
-    )
-
-    target_link_libraries(modos_drivers PRIVATE modos_config)
-endif()
+modos_define_driver(
+    NAME uart_lm3s
+    SOURCES uart_lm3s.c
+)

@@ -1,10 +1,9 @@
 # Layer 4 User Application Module: 02_baremetal_uart
 #
-# Strict isolation: Links ONLY modos_public_api (include/kernel/public/) so the
-# application cannot access kernel/internal, hal/, arch/, soc/, or boards/.
+# Deployment mode (STATIC vs DYNAMIC) is controlled strictly by the active .conf
+# file. modos_define_app enforces Layer 4 isolation (modos_inc/layer4 ONLY).
 
-add_library(modos_app STATIC
-    main.c
+modos_define_app(
+    NAME 02_baremetal_uart
+    SOURCES main.c
 )
-
-target_link_libraries(modos_app PRIVATE modos_public_api)

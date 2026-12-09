@@ -1,145 +1,109 @@
 # Writing a modOS Module
 
-Because `modOS` separates permanent interfaces (`include/`) from swappable implementations, you can add new schedulers, Layer 3 drivers, and standalone applications without editing core OS files.
+`modOS` lets you author new modules in **C**, **C++20**, or **`#![no_std]` Rust** across any layer without modifying core OS CMake scripts. This guide covers `modos_define_*` category macros, zero-overhead symbol binding (`MOD_FUNC_IMPL`), composite schedulers, and multi-language examples.
 
 ---
 
-## 1. Writing & Plugging In a Custom Scheduler
+## 1. Named Category Macros (`modos_define_*`)
 
-Any scheduler module implements the Layer 2 scheduling contract in `include/kernel/internal/sched.h` and the public task creation API in `include/kernel/public/task.h`:
+Every module directory's `CMakeLists.txt` registers itself using the unified `modos_define_*` category macros (all built atop `modos_define_module`):
 
-- `void sched_init(void);`
-- `int sched_create_task(hal_task_entry_t entry);`
-- `void sched_tick(void);`
-- `__attribute__((noreturn)) void sched_start(uint32_t tick_hz);`
-- `int os_task_create(os_task_fn_t entry);`
-- Global TCB pointers `tcb_t *volatile current_tcb;` and `tcb_t *volatile next_tcb;` (with `uintptr_t *sp;` at offset 0 of `tcb_t`).
+| Macro | Layer | Purpose |
+| :--- | :--- | :--- |
+| `modos_define_arch` | Layer 0 | Architecture startup, trap/context primitives |
+| `modos_define_soc` | Layer 0 | SoC register maps and stateless peripheral helpers |
+| `modos_define_board` | Layer 0 | Board clock config, pinmux, linker script |
+| `modos_define_crt` | Layer 0 | C runtime initialization (`.data`/`.bss` + `.mod_init`) |
+| `modos_define_hal` | Layer 1 | Hardware abstraction units (`hal/cpu`, `hal/uart`, `hal/mem`) |
+| `modos_define_kernel` | Layer 2 | Kernel core, boot, schedulers, `mm`, `alloc`, `vfs`, `hv` (supports `ALLOW_DYNAMIC TRUE`) |
+| `modos_define_driver` | Layer 3 | Device, bus, and filesystem drivers (`STATIC` or `DYNAMIC`) |
+| `modos_define_app` | Layer 4 | User applications and microkernel services (`STATIC` or `DYNAMIC`) |
 
-### Example: `my_sched.c` (out-of-tree or under `kernel/sched/`)
+### Multi-File vs. Single-File Modules
 
-```c
-#include <stddef.h>
-#include <stdint.h>
+- **Single-file module:** Can be added directly from a `.conf` via `modos_add_module(path/to/my_driver.c LAYER 3 STATIC)` without needing its own `CMakeLists.txt`.
+- **Multi-file module:** Place a `CMakeLists.txt` (and optional `default.conf`) in the module directory:
 
-#include "hal/hal_cpu.h"
-#include "kernel/internal/config_check.h"
-#include "kernel/internal/sched.h"
-#include "kernel/public/task.h"
-
-tcb_t *volatile current_tcb;
-tcb_t *volatile next_tcb;
-
-static tcb_t tasks[CONFIG_MAX_TASKS];
-static uint8_t idle_stack[CONFIG_IDLE_STACK_SIZE] __attribute__((aligned(8)));
-static uint8_t task_stacks[CONFIG_MAX_TASKS - 1][CONFIG_TASK_STACK_SIZE]
-    __attribute__((aligned(CONFIG_TASK_STACK_SIZE)));
-
-static void idle_task(void) {
-    for (;;) {
-        hal_cpu_idle();
-    }
-}
-
-static void task_exit(void) {
-    hal_irq_state_t key = hal_irq_save();
-    current_tcb->state = TASK_BLOCKED;
-    sched_tick();
-    hal_irq_restore(key);
-    for (;;) {
-        hal_cpu_idle();
-    }
-}
-
-void sched_init(void) {
-    tasks[0].sp = hal_stack_init(
-        (uintptr_t *)(idle_stack + sizeof(idle_stack)), idle_task, task_exit);
-    tasks[0].id = 0U;
-    tasks[0].state = TASK_READY;
-    current_tcb = &tasks[0];
-    next_tcb = current_tcb;
-}
-
-int sched_create_task(hal_task_entry_t entry) {
-    if (entry == NULL) {
-        return -1;
-    }
-    for (uint32_t i = 1U; i < CONFIG_MAX_TASKS; ++i) {
-        if (tasks[i].state == TASK_UNUSED) {
-            uint8_t *stack = task_stacks[i - 1U];
-            tasks[i].mem.stack_base = (uintptr_t)stack;
-            tasks[i].mem.stack_size = CONFIG_TASK_STACK_SIZE;
-            tasks[i].mem.page_table_root = 0U;
-            tasks[i].sp = hal_stack_init(
-                (uintptr_t *)(stack + CONFIG_TASK_STACK_SIZE), entry, task_exit);
-            tasks[i].id = (uint8_t)i;
-            tasks[i].state = TASK_READY;
-            return (int)i;
-        }
-    }
-    return -1;
-}
-
-int os_task_create(os_task_fn_t entry) {
-    return sched_create_task((hal_task_entry_t)entry);
-}
-
-void sched_tick(void) {
-    /* Insert your custom task-selection policy here (e.g., priority/EDF). */
-    for (uint32_t i = 1U; i < CONFIG_MAX_TASKS; ++i) {
-        if (tasks[i].state == TASK_READY) {
-            next_tcb = &tasks[i];
-            break;
-        }
-    }
-    if (next_tcb != current_tcb) {
-        hal_mem_switch(&next_tcb->mem);
-        hal_trigger_context_switch();
-    }
-}
-
-__attribute__((noreturn)) void sched_start(uint32_t tick_hz) {
-    (void)hal_irq_save();
-    /* Pick first ready user task if available, else idle. */
-    for (uint32_t i = 1U; i < CONFIG_MAX_TASKS; ++i) {
-        if (tasks[i].state == TASK_READY) {
-            current_tcb = &tasks[i];
-            break;
-        }
-    }
-    next_tcb = current_tcb;
-    hal_cpu_init();
-    hal_mem_switch(&current_tcb->mem);
-    hal_timer_init(tick_hz, sched_tick);
-    hal_start_first_task();
-}
+```cmake
+# drivers/my_sensor/CMakeLists.txt
+modos_define_driver(
+    NAME my_sensor
+    SOURCES sensor_core.c sensor_bus.c
+)
 ```
 
-Build with your scheduler without editing any `modOS` file:
-
-```bash
-cmake -B build -DMOD_SCHEDULER_SRC=/absolute/path/to/my_sched.c
-cmake --build build
+```cmake
+# kernel/vfs/CMakeLists.txt (Layer 2 subsystem opting into dynamic loading)
+modos_define_kernel(
+    NAME vfs
+    SOURCES vfs_core.c vfs_mount.c
+    ALLOW_DYNAMIC TRUE
+)
 ```
 
 ---
 
-## 2. Writing & Auto-Registering a Layer 3 Driver
+## 2. Zero-Overhead Binding & Optional Hooks in Layers 0–2
 
-Layer 3 drivers register a `k_device_t` struct via `k_dev_register()` inside a `MOD_INIT_DRIVER()` callback (see `drivers/uart_lm3s.c` for a live example).
+### A. `MOD_FUNC_IMPL(contract_fn, impl_fn)` (Zero Wrapper Overhead at `-O0`)
+
+Instead of forcing identical internal function names or emitting thin forwarding functions at `-O0`, Layers 0–2 use `MOD_FUNC_IMPL` from `include/arch/module_abi.h` (`extern __typeof__(contract_fn) contract_fn __attribute__((alias(#impl_fn)))`, C and C++20 compatible):
 
 ```c
-#include <stddef.h>
+/* Contract in include/hal/hal_cpu.h:
+ *   void hal_cpu_idle(void);
+ */
+static void cm3_wfi_idle(void)
+{
+    __arch_wfi();
+}
 
+/* Type-checked via typeof() at compile time; zero wrapper overhead even at -O0. */
+MOD_FUNC_IMPL(hal_cpu_idle, cm3_wfi_idle);
+```
+
+If `cm3_wfi_idle` does not match `hal_cpu_idle`'s exact signature, compilation fails immediately.
+
+### B. Optional Hooks (`__attribute__((weak))`) & Capability Pass-Throughs
+
+- **Weak arch-to-kernel hooks:** Layer 0/1 defines `__attribute__((weak))` hooks (`__arch_on_tick`, `__arch_on_reschedule`, `__arch_on_syscall`) so builds without a scheduler or syscall handler link cleanly with zero stubs.
+- **Capability pass-throughs (`ARCH_HAS_*`, `MOD_MODULE_*`):** When `MOD_HAL=none`, `MOD_MM=none`, or `MOD_ALLOC=none`, headers in `include/` use `MOD_MODULE_*` flags to expose `static inline` pass-throughs or no-ops.
+
+### C. Opt-In `ops` Adapters & Hierarchical Composite Schedulers (`sched_composite`)
+
+Polymorphic subsystems use plain C `ops` tables (`k_device_t`, `hal_ops_t`, `sched_ops_t`). For scheduling, `sched_composite` chains independent `sched_ops_t` policies in priority order without monolithic `#ifdef` bloat:
+
+```c
+typedef struct sched_ops {
+    const char *name;
+    void (*init)(void);
+    int  (*enqueue)(tcb_t *task);
+    tcb_t *(*pick_next)(void);
+    void (*on_tick)(tcb_t *current);
+} sched_ops_t;
+```
+
+1. **Real-Time policy (`sched_rt_ops`):** Polled first; any runnable real-time task preempts lower classes.
+2. **Normal policy (`sched_other_ops`, e.g., round-robin or CFS):** Polled only when the real-time runqueue is empty.
+3. **Idle fallback (`tasks[0]`):** Selected when every chained policy returns `NULL`.
+
+---
+
+## 3. Multi-Language Module Examples (C, C++20, `#![no_std]` Rust)
+
+### C Driver Module (`STATIC` or `DYNAMIC`)
+
+```c
+/* drivers/my_uart.c */
+#include <stddef.h>
 #include "hal/hal_uart.h"
 #include "kernel/internal/device.h"
 #include "kernel/internal/module.h"
 
-static int my_dev_hw_init(void) {
-    /* Initialize hardware via Layer 1 HAL primitives. */
-    return 0;
-}
+static int my_uart_init(void) { hal_uart_init(); return 0; }
 
-static int my_dev_write(const void *buf, size_t len) {
+static int my_uart_write(const void *buf, size_t len)
+{
     if (buf == NULL) {
         return -1;
     }
@@ -150,77 +114,84 @@ static int my_dev_write(const void *buf, size_t len) {
     return (int)len;
 }
 
-static const k_device_t my_device = {
-    .name  = "my_dev0",
-    .init  = my_dev_hw_init,
-    .write = my_dev_write,
+static const k_device_t my_uart_dev = {
+    .name  = "uart1",
+    .init  = my_uart_init,
+    .write = my_uart_write,
 };
 
-static void my_driver_register(void) {
-    (void)k_dev_register(&my_device);
-}
+static void register_my_uart(void) { (void)k_dev_register(&my_uart_dev); }
 
-/* Automatically invoked during kernel_boot() in .mod_init.2 priority order. */
-MOD_INIT_DRIVER(my_driver_register);
+/* Emits .mod_init.2 in STATIC builds or .mod_meta in DYNAMIC builds. */
+MOD_INIT_DRIVER(register_my_uart);
 ```
 
-Compile your driver alongside existing drivers via `MOD_DRIVER_SRCS`:
-
-```bash
-cmake -B build -DMOD_DRIVER_SRCS="drivers/uart_lm3s.c;/absolute/path/to/my_driver.c"
-cmake --build build
-```
-
----
-
-## 3. Creating a Standalone User Application
-
-Layer 4 applications live in their own directory (inside `examples/` or anywhere outside the `modOS` tree) and are restricted at compile time to `include/kernel/public/` via `modos_public_api`.
-
-### Directory Layout
-
-```text
-my_app/
-├── CMakeLists.txt
-└── main.c
-```
-
-### `my_app/CMakeLists.txt`
+### C++20 Application Module (`-fno-exceptions -fno-rtti` + `concept`)
 
 ```cmake
-add_library(modos_app STATIC
-    main.c
-)
-
-target_link_libraries(modos_app PRIVATE modos_public_api)
+# apps/cpp_demo/CMakeLists.txt
+modos_define_app(NAME cpp_demo SOURCES main.cpp)
 ```
 
-### `my_app/main.c`
+```cpp
+/* apps/cpp_demo/main.cpp */
+#include <concepts>
 
-```c
+extern "C" {
 #include "kernel/public/io.h"
 #include "kernel/public/task.h"
-
-static void worker_task(void) {
-    for (;;) {
-        os_puts("Hello from standalone modOS app!\n");
-        for (volatile unsigned int i = 0U; i < 1000000U; ++i) {
-        }
-    }
 }
 
-int main(void) {
-    if (os_task_create(worker_task) < 0) {
-        os_puts("Task creation failed\n");
-        return -1;
-    }
+template <typename T>
+concept ConsoleSink = requires(T s, const char *msg) {
+    { s.puts(msg) } -> std::same_as<void>;
+};
+
+struct PublicConsole {
+    void puts(const char *msg) const { os_puts(msg); }
+};
+
+template <ConsoleSink S>
+static void print_banner(const S &sink) {
+    sink.puts("Hello from C++20 modOS app!\n");
+}
+
+extern "C" int main(void) {
+    PublicConsole console;
+    print_banner(console);
     return 0;
 }
 ```
 
-Configure and build with `-DMOD_APP_DIR=/absolute/path/to/my_app`:
+### `#![no_std]` Rust Driver Module (`staticlib` + `#[repr(C)]`)
 
-```bash
-cmake -B build -DMOD_APP_DIR=/absolute/path/to/my_app
-cmake --build build
+```cmake
+# drivers/rust_sensor/CMakeLists.txt
+modos_define_driver(NAME rust_sensor SOURCES src/lib.rs)
+```
+
+```rust
+/* drivers/rust_sensor/src/lib.rs */
+#![no_std]
+use core::ffi::c_char;
+
+extern "C" {
+    fn os_puts(s: *const c_char);
+}
+
+#[repr(C)]
+pub struct KDevice {
+    pub name: *const c_char,
+    pub init: Option<extern "C" fn() -> i32>,
+    pub write: Option<extern "C" fn(*const core::ffi::c_void, usize) -> i32>,
+}
+
+#[export_name = "rust_sensor_init"]
+pub extern "C" fn rust_sensor_init() {
+    unsafe { os_puts(b"Rust sensor initialized\n\0".as_ptr() as *const c_char); }
+}
+
+#[link_section = ".mod_init.2"]
+#[used]
+static RUST_SENSOR_HOOK: extern "C" fn() = rust_sensor_init;
 ```

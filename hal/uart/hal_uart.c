@@ -5,7 +5,7 @@
  * (include/hal/hal_cpu.h, include/hal/hal_uart.h). ZERO includes from kernel/.
  *
  * Owns line-ending policy (\n -> \r\n) and optional IRQ-safe serialization
- * (configured via CMake -DCONFIG_UART_IRQ_SAFE) atop stateless SoC MMIO.
+ * (configured via CONFIG_UART_IRQ_SAFE) atop stateless SoC MMIO.
  */
 #include <stddef.h>
 

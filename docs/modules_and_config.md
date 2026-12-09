@@ -1,84 +1,120 @@
 # Modules & Configuration Reference
 
-Every implementation layer and kernel parameter in `modOS` can be customized at CMake configure time (`cmake -B build -D<VAR>=<VAL>`).
+`modOS` replaces Kconfig and `#ifdef` macro soup with a **declarative, composable CMake `.conf` system**, append-only module selection (`modos_add_module`), hardware capability flags, and strict configure/compile-time validation.
 
 ---
 
-## 1. Swappable CMake Module Variables
+## 1. Declarative, Composable `.conf` Workflow
 
-| Variable | Default | Purpose |
-| :--- | :--- | :--- |
-| `TARGET_BOARD` | `lm3s6965evb` | Selects `boards/<TARGET_BOARD>/` (provides `board.cmake`, `board_config.h`, `linker.ld`). |
-| `MOD_BOARD_DIR` | `boards/${TARGET_BOARD}` | Out-of-tree override path for a custom board directory. |
-| `MOD_ARCH_DIR` | `arch/${TARGET_ARCH}` | Out-of-tree override path for Layer 0 architecture code (`startup.c`, `context.s`, `arch_cpu.h`, `arch_mem.h`). `TARGET_ARCH` defaults from `board.cmake` (`arm-cm3`). |
-| `MOD_SOC_DIR` | `soc/${TARGET_SOC}` | Out-of-tree override path for Layer 0 SoC registers and primitives (`lm3s6965_regs.h`, `soc_uart.h`). `TARGET_SOC` defaults from `board.cmake` (`lm3s6965`). |
-| `MOD_CRT_SRC` | `arch/common/crt0.c` | Override C runtime startup file implementing `arch_c_runtime_init()`. |
-| `MOD_HAL_DIR` | `hal` | Override Layer 1 HAL implementation directory (`hal_cpu.c`, `hal_mem.c`, `hal_uart.c`). |
-| `MOD_KERNEL` | `rtos` | Selects kernel execution mode: `rtos` (preemptive kernel + scheduler) or `none` (bare-metal firmware loop without scheduler). |
-| `MOD_BOOT_SRC` | `kernel/boot/boot_rtos.c` (or `boot_baremetal.c`) | Override Layer 2 boot source implementing `kernel_boot()`. Automatically tracks `MOD_KERNEL` when left unset. |
-| `MOD_SCHEDULER` | `rr` | Selects `kernel/sched/sched_<MOD_SCHEDULER>.c` when `MOD_KERNEL=rtos` (set `none` only if `MOD_KERNEL=none` or overriding via `MOD_SCHEDULER_SRC`). |
-| `MOD_SCHEDULER_SRC` | `kernel/sched/sched_${MOD_SCHEDULER}.c` | Out-of-tree override path for a custom scheduler `.c` module. |
-| `MOD_DRIVER_SRCS` | `drivers/uart_lm3s.c` | Semicolon-separated list of Layer 3 driver `.c` files compiled into `modos_drivers`. Pass `-DMOD_DRIVER_SRCS=""` to build driverless (using `hal_uart_puts()` fallback). |
-| `MOD_APP_DIR` | `examples/01_uart_multitask` | Path to a Layer 4 application directory containing a `CMakeLists.txt` defining `modos_app`. May be empty only when `CONFIG_ENABLE_LOADER=ON`. |
-
----
-
-## 2. Kernel Configuration Parameters (`CONFIG_*`)
-
-All parameters live in `include/kernel/internal/kernel_config.h` with `#ifndef` defaults and are passed to `modos_hal`, `modos_kernel`, and `modos_drivers` via the `modos_config` interface target:
-
-| Parameter | Default | Description |
-| :--- | :--- | :--- |
-| `CONFIG_TICK_HZ` | `100` | Preemptive SysTick interrupt frequency in Hz. |
-| `CONFIG_MAX_TASKS` | `8` | Total TCB slots (`tasks[0]` idle task + `CONFIG_MAX_TASKS - 1` user tasks). Must be `>= 2`. |
-| `CONFIG_TASK_STACK_SIZE` | `1024` | Per-user-task stack size in bytes. Must be a positive power of 2 for MPU/MMU alignment. |
-| `CONFIG_IDLE_STACK_SIZE` | `256` | Idle task stack size in bytes (8-byte aligned). |
-| `CONFIG_UART_IRQ_SAFE` | `1` (`ON`) | When `1`, wraps `hal_uart_puts()` and `uart_lm3s_write()` in `hal_irq_save()` / `hal_irq_restore()`. |
-| `CONFIG_ENABLE_MPU` | `0` (`OFF`) | Enable hardware Memory Protection Unit support (mutually exclusive with `CONFIG_ENABLE_MMU`). |
-| `CONFIG_ENABLE_MMU` | `0` (`OFF`) | Enable hardware Memory Management Unit support (mutually exclusive with `CONFIG_ENABLE_MPU`). |
-| `CONFIG_ENABLE_LOADER` | `0` (`OFF`) | Enable standalone dynamic app/ELF loader mode (permits empty `MOD_APP_DIR`). |
-| `CONFIG_TICKLESS_IDLE` | `0` (`OFF`) | Enable tickless idle mode in future scheduler stages. |
-
----
-
-## 3. Configure-Time & Compile-Time Safety Guards
-
-`modOS` rejects invalid module and configuration combinations early rather than failing silently at runtime:
-
-### CMake Configure-Time Guards (`CMakeLists.txt`)
-- **`CONFIG_ENABLE_MPU AND CONFIG_ENABLE_MMU`:** Fails with `FATAL_ERROR` because MPU and MMU protection models are mutually exclusive.
-- **`MOD_KERNEL STREQUAL "rtos"` without a valid scheduler:** Fails with `FATAL_ERROR` if `_MOD_SCHEDULER_SRC` is empty or does not exist on disk (e.g., `-DMOD_KERNEL=rtos -DMOD_SCHEDULER=none`).
-- **`Invalid MOD_KERNEL`:** Fails with `FATAL_ERROR` for any value other than `rtos` or `none`.
-- **`NOT MOD_APP_DIR AND NOT CONFIG_ENABLE_LOADER`:** Fails with `FATAL_ERROR` because no application `main()` or dynamic loader entry exists.
-
-### C Preprocessor Compile-Time Guards (`include/kernel/internal/config_check.h`)
-Included by `kernel/boot/boot_rtos.c`, `kernel/boot/boot_baremetal.c`, and `kernel/sched/sched_rr.c`:
-- `#if CONFIG_ENABLE_MPU && CONFIG_ENABLE_MMU` -> `#error`
-- `#if CONFIG_MAX_TASKS < 2` -> `#error` (must accommodate idle task + at least 1 user task)
-- `#if (CONFIG_TASK_STACK_SIZE <= 0) || ((CONFIG_TASK_STACK_SIZE & (CONFIG_TASK_STACK_SIZE - 1)) != 0)` -> `#error` (requires positive power-of-2 stack size)
-
----
-
-## 4. Common Build Recipes
+Instead of editing core `CMakeLists.txt` files, you select a complete board + OS profile using `-DMOD_CONFIG=<path>`:
 
 ```bash
-# Default RTOS build (LM3S6965EVB, round-robin scheduler, 2-task UART example)
-cmake -B build
+cmake -B build -DMOD_CONFIG=configs/lm3s6965_rtos.conf
 cmake --build build
-
-# Bare-metal mode (MOD_KERNEL=none, no scheduler compiled)
-cmake -B build_bm -DMOD_KERNEL=none -DMOD_APP_DIR=examples/02_baremetal_uart
-cmake --build build_bm
-
-# Driverless build (omits modos_drivers; os_puts falls back to hal_uart_puts)
-cmake -B build_nodrv -DMOD_DRIVER_SRCS=""
-cmake --build build_nodrv
-
-# Custom out-of-tree scheduler
-cmake -B build_custom -DMOD_SCHEDULER_SRC=/path/to/my_sched.c
-cmake --build build_custom
-
-# Loader-only kernel build (weak main() resolves to NULL)
-cmake -B build_loader -DMOD_APP_DIR="" -DCONFIG_ENABLE_LOADER=ON
-cmake --build build_loader
 ```
+
+### `configs/` Directory Layout
+
+```text
+configs/
+├── boards/                 # Hardware presets (CPU_FLAGS, ARCH_HAS_*, SOC_HAS_*, Layer 0)
+│   └── lm3s6965evb.conf
+├── profiles/               # OS personality presets (rtos_rr, baremetal)
+│   ├── rtos_rr.conf
+│   └── baremetal.conf
+├── lm3s6965_rtos.conf      # Top-level master .conf composing board + profile + HAL + driver + app
+├── lm3s6965_baremetal.conf
+└── lm3s6965_raw.conf
+```
+
+### Composition, Defaults, Precedence & `modos_autoconf.h`
+
+- **`modos_include(<relative_path>)`:** Composes reusable `.conf` fragments relative to the repository root (e.g., a board `.conf` plus a profile `.conf`).
+- **`modos_set_default(<var> <val>)`:** Used inside optional module `default.conf` files so a module supplies sensible defaults without overwriting user choices.
+- **Override precedence (highest to lowest):**
+  1. CLI `-D` flags (`-DCONFIG_TICK_HZ=200`, `-DMOD_SCHEDULER_SRC=...`)
+  2. Top-level `.conf` (`-DMOD_CONFIG=...`) and included fragments
+  3. Module `default.conf` (`modos_set_default(...)`) and opt-in `"none"` defaults (`MOD_MM=none`, `MOD_ALLOC=none`, `MOD_SCHEDULER=none`)
+- **Auto-generated `modos_autoconf.h`:** At configure time, CMake writes `${CMAKE_BINARY_DIR}/modos_inc/modos_autoconf.h` with every resolved `CONFIG_*`, `ARCH_HAS_*`, `SOC_HAS_*`, and `MOD_MODULE_<UPPER_NAME>=1` flag for every active module.
+
+Example master `.conf`:
+
+```cmake
+# configs/lm3s6965_rtos.conf
+modos_include(configs/boards/lm3s6965evb.conf)
+modos_include(configs/profiles/rtos_rr.conf)
+
+modos_add_hal(hal/cpu)
+modos_add_hal(hal/mem)
+modos_add_hal(hal/uart)
+
+modos_add_static_driver(drivers)
+modos_add_static_app(examples/01_uart_multitask)
+```
+
+---
+
+## 2. Append-Only Module Selection (`modos_add_module` & Aliases)
+
+Modules are added declaratively from `.conf` files without editing core CMake scripts:
+
+```cmake
+modos_add_module(<path> [LAYER <0..4>] [STATIC|DYNAMIC])
+```
+
+- **Accepted `<path>` targets:** Both multi-file directories (containing a `CMakeLists.txt` + optional `default.conf`) and single source files (`.c`, `.cpp`, `.rs`, `.s`), resolved relative to the repository root or as an absolute out-of-tree path.
+- **Convenience category aliases (avoid raw `LAYER <N> STATIC` arguments):**
+  - `modos_add_arch(<path>)` -> `modos_add_module(<path> LAYER 0 STATIC)`
+  - `modos_add_soc(<path>)` -> `modos_add_module(<path> LAYER 0 STATIC)`
+  - `modos_add_board(<path>)` -> `modos_add_module(<path> LAYER 0 STATIC)`
+  - `modos_add_crt(<path>)` -> `modos_add_module(<path> LAYER 0 STATIC)`
+  - `modos_add_hal(<path>)` -> `modos_add_module(<path> LAYER 1 STATIC)`
+  - `modos_add_kernel(<path> [STATIC|DYNAMIC])` -> `modos_add_module(<path> LAYER 2 <mode>)` (defaults to `STATIC`)
+  - `modos_add_static_driver(<path>)` -> `modos_add_module(<path> LAYER 3 STATIC)`
+  - `modos_add_dynamic_driver(<path>)` -> `modos_add_module(<path> LAYER 3 DYNAMIC)`
+  - `modos_add_static_app(<path>)` -> `modos_add_module(<path> LAYER 4 STATIC)`
+  - `modos_add_dynamic_app(<path>)` -> `modos_add_module(<path> LAYER 4 DYNAMIC)`
+
+### Why Deployment Mode Lives in `.conf` (Not Module `CMakeLists.txt`)
+
+Whether a module links **`STATIC`** directly into `kernel.elf` (via `.mod_init.*`) or builds **`DYNAMIC`** as a standalone `.elf` into `build/rootfs/modules/` (drivers/subsystems) or `build/rootfs/bin/` (applications) is controlled strictly by the `.conf` file. Keeping deployment policy out of the module's own `CMakeLists.txt` allows the exact same driver or application source code to be statically linked in an RTOS/unikernel build or dynamically loaded in a monolithic/microkernel build.
+
+---
+
+## 3. Layer Deployment & Dependency Validation Rules
+
+### Permitted Deployment Modes by Layer
+
+| Layer | Modules | Permitted Deployment | Rationale |
+| :--- | :--- | :--- | :--- |
+| **Layer 0** (`arch/`, `soc/`, `boards/`, `crt`) | Silicon, vectors, CRT0, `context.s` | **Strictly `STATIC`** | Required before any loader exists; compile-time `static inline` pass-throughs handle removal. |
+| **Layer 1** (`hal/`) | `hal/cpu`, `hal/uart`, `hal/mem` | **Strictly `STATIC`** | Bootstrap dependency for kernel/loader; dynamic loading would cause bootstrap deadlocks. |
+| **Layer 2** (`kernel/`) | `boot_*`, `sched_*`, `mm_*`, `alloc_*`, `vfs`, `hv` | **`STATIC` default** (opt-in `ALLOW_DYNAMIC TRUE`) | Core boot/MM/scheduler are static; optional subsystems (e.g., `vfs`, filesystems) may opt into `ALLOW_DYNAMIC TRUE`. |
+| **Layer 3** (`drivers/`) | Device & bus drivers | **`STATIC` or `DYNAMIC`** | Linked into `kernel.elf` via `.mod_init.2` or built into `build/rootfs/modules/` via `.mod_meta`. |
+| **Layer 4** (`examples/`, `apps/`) | User applications & services | **`STATIC` or `DYNAMIC`** | Linked via `modos_app` or built into `build/rootfs/bin/` for the ELF loader. |
+
+### Configure-Time (`FATAL_ERROR`) & Compile-Time (`#error`) Guards
+
+`modOS` validates all module combinations before code compiles:
+
+1. **Mandatory Layer 0 boot artifacts:** Missing `soc/startup.c` reset vector, `board/linker.ld` + `board_config.h`, `crt0`, or `arch` ISA flags fails at configure time.
+2. **Kernel-mode & Layer 2 consistency:** Setting `MOD_KERNEL == "none"` while any Layer 2 kernel module is active fails with `FATAL_ERROR`. Any `DYNAMIC` module requires `CONFIG_ENABLE_LOADER=ON` and `MOD_KERNEL != "none"`.
+3. **Kernel & scheduler pairing:** `MOD_KERNEL == "rtos"` requires a valid scheduler (`MOD_SCHEDULER != "none"` and existing source); selecting a scheduler when `MOD_KERNEL != "rtos"` fails.
+4. **Privilege & memory isolation (`CONFIG_USERSPACE=ON`):** Requires an active `mm` module (`MOD_MM != "none"`) paired with hardware support (`ARCH_HAS_MPU` or `ARCH_HAS_MMU`), and physically blocks Layer 4 from including Layer 0/1 headers.
+5. **Application entry guard:** `NOT MOD_APP_DIR` (and zero registered `modos_add_*_app` modules) without `CONFIG_ENABLE_LOADER=ON` fails at configure time.
+6. **Hardware mutual exclusion & capability checks:** `CONFIG_ENABLE_MPU && CONFIG_ENABLE_MMU` fails in both CMake and `config_check.h`; enabling `mpu`/`mmu` without matching `ARCH_HAS_MPU`/`ARCH_HAS_MMU` fails at configure time.
+7. **TCB & stack invariants (`include/kernel/internal/config_check.h`):** `CONFIG_MAX_TASKS < 2` and non-power-of-2 `CONFIG_TASK_STACK_SIZE` fail at compile time with `#error`.
+
+---
+
+## 4. Configuration & Capability Variable Reference
+
+| Variable | Default / Options | Purpose |
+| :--- | :--- | :--- |
+| `MOD_CONFIG` | `configs/lm3s6965_rtos.conf` | Master `.conf` file loaded by `cmake/modos_config.cmake` (composes fragments via `modos_include()`). |
+| `MOD_KERNEL` | `none` / `baremetal` / `rtos` | Selects execution tier (opt-in default `none`; profiles set `rtos` or `baremetal`). |
+| `CPU_FLAGS`, `MODOS_RUST_TARGET` | `-mcpu=cortex-m3 -mthumb`, `thumbv7m-none-eabi` | Target ISA compiler/linker flags and Rust target triple set by board `.conf`. |
+| `ARCH_HAS_MPU`, `ARCH_HAS_MMU`, `ARCH_HAS_FPU`, `ARCH_HAS_HYP`, `SOC_HAS_UART` | Set by board `.conf` | Hardware capability flags validated at configure/compile time and emitted into `modos_autoconf.h`. |
+| `MOD_MODULE_<UPPER_NAME>`, `MOD_HAS_ALLOC` | Auto-generated in `modos_autoconf.h` | Automatically defined for every active module to drive `static inline` pass-throughs and optional stubs. |
+| `CONFIG_TICK_HZ`, `CONFIG_MAX_TASKS`, `CONFIG_TASK_STACK_SIZE`, `CONFIG_IDLE_STACK_SIZE` | `100`, `8`, `1024`, `256` | Core tick frequency and task/idle stack sizing parameters. |
+| `CONFIG_UART_IRQ_SAFE`, `CONFIG_USERSPACE`, `CONFIG_ENABLE_MPU`, `CONFIG_ENABLE_MMU`, `CONFIG_ENABLE_LOADER`, `CONFIG_TICKLESS_IDLE`, `CONFIG_64BIT_TICKS` | `ON`, `OFF`, `OFF`, `OFF`, `OFF`, `OFF`, `OFF` | Feature, privilege isolation, dynamic ELF loader, and tick-width toggles. |

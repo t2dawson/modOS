@@ -1,18 +1,32 @@
 #ifndef KERNEL_INTERNAL_CONFIG_CHECK_H
 #define KERNEL_INTERNAL_CONFIG_CHECK_H
 
+#include "modos_autoconf.h"
 #include "kernel/internal/kernel_config.h"
 
 /*
- * Compile-Time Configuration Guards.
+ * Compile-Time Configuration & Capability Guards.
  *
  * Visibility: Layer 2 Kernel-only (NEVER exposed to modos_app).
- * Rejects mutually exclusive or invalid build configurations early in
- * compilation rather than failing silently or misconfiguring hardware at boot.
+ * Rejects mutually exclusive, unsupported, or misaligned build configurations
+ * early in compilation rather than misconfiguring hardware at boot.
  */
 
 #if CONFIG_ENABLE_MPU && CONFIG_ENABLE_MMU
 #error "CONFIG_ENABLE_MPU and CONFIG_ENABLE_MMU are mutually exclusive"
+#endif
+
+#if CONFIG_ENABLE_MPU && defined(ARCH_HAS_MPU) && !ARCH_HAS_MPU
+#error "CONFIG_ENABLE_MPU=1 requires target architecture support (ARCH_HAS_MPU=1)"
+#endif
+
+#if CONFIG_ENABLE_MMU && defined(ARCH_HAS_MMU) && !ARCH_HAS_MMU
+#error "CONFIG_ENABLE_MMU=1 requires target architecture support (ARCH_HAS_MMU=1)"
+#endif
+
+#if defined(CONFIG_USERSPACE) && CONFIG_USERSPACE && \
+    !(CONFIG_ENABLE_MPU || CONFIG_ENABLE_MMU)
+#error "CONFIG_USERSPACE=1 requires CONFIG_ENABLE_MPU=1 or CONFIG_ENABLE_MMU=1"
 #endif
 
 #if CONFIG_MAX_TASKS < 2

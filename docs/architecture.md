@@ -1,103 +1,140 @@
 # modOS Architecture Guide
 
-This document explains the 5-layer bottom-up design of `modOS`, how module boundaries are enforced at compile time, how `.mod_init` auto-registration works, and how the architecture scales to MPU protection, syscalls, filesystems, and RISC-V MMU support.
+This document describes the converged 5-layer architecture of `modOS`: how every layer hosts independently swappable and removable modules (`MOD_MODULE_<UPPER_NAME>=1`), how `static inline` pass-throughs eliminate unused-layer overhead, how the same 5-layer DAG scales across six OS paradigms, and how boot/ABI contracts support C, C++20, and `#![no_std]` Rust modules.
 
 ---
 
-## 1. The 5-Layer Bottom-Up Dependency Hierarchy
+## 1. Unified Layer-Based Module Model (`LAYER 0`..`4`)
 
-`modOS` enforces a strict directed acyclic graph from hardware upward to applications. Lower layers **never** include headers from or hardcode symbols belonging to upper layers.
+`modOS` enforces a strict bottom-up directed acyclic graph (DAG) from silicon to applications. Lower layers **never** include headers from or hardcode symbols belonging to upper layers.
 
 ```text
-Layer 4: Application (examples/, user apps)         [modos_app]
-   |  #include "kernel/public/*.h" ONLY
+Layer 4: Application (apps/*, examples/*, user services)        [modos_app]
+   |  #include "kernel/public/*.h" ONLY (direct call or SVC/ecall)
    v
-Layer 3: Device Drivers (drivers/)                  [modos_drivers]
+Layer 3: Device Drivers (drivers/*)                             [modos_drivers]
    |  #include "kernel/internal/{device,module}.h", "hal/*.h"
    v
-Layer 2: Kernel Core (kernel/)                      [modos_kernel]
+Layer 2: Kernel Core (kernel/: boot_rtos, sched_*, mm_*, vfs, hv)[modos_kernel]
    |  #include "hal/*.h", "kernel/internal/*.h"
    v
-Layer 1: Hardware Abstraction Layer (hal/)          [modos_hal]
+Layer 1: Hardware Abstraction (hal/cpu, hal/uart, or inline)    [modos_hal]
    |  #include "hal/*.h" + Layer 0 arch/soc/board headers
    v
-Layer 0: Silicon & Startup (arch/, soc/, boards/)   [modos_arch]
+Layer 0: Silicon & Startup (arch/, soc/, boards/, crt)          [modos_arch]
 ```
 
-### Why Layer 0 (`arch/`, `soc/`, `boards/`) Stays Stateless & Lock-Free
+Each layer supports multiple independent modules rather than monolithic per-layer blobs:
+- **Layer 0:** `arch`, `soc`, `board`, `crt`
+- **Layer 1:** `hal/cpu`, `hal/uart`, `hal/mem`
+- **Layer 2:** `kernel/boot_rtos`, `kernel/boot_baremetal`, `kernel/sched_rr`, `kernel/sched_composite`, `kernel/mm_sv39`, `kernel/vfs`, `kernel/hv`, `kernel/alloc`
+- **Layer 3:** `drivers/*` (e.g., `drivers/uart_lm3s`)
+- **Layer 4:** `apps/*` / `examples/*`
 
-- **No OS locking primitives:** `arch/` and `soc/` never contain mutexes, semaphores, or sleep queues. Layer 0 exposes only raw atomic/interrupt primitives (`__arch_irq_save`, `__arch_irq_restore`, `__arch_wfi`, `__arch_trigger_context_switch`) and stateless MMIO helpers (`__soc_uart_init`, `__soc_uart_putc`).
-- **Portability without `#ifdef` soup:** Moving to a new SoC (e.g., STM32) or ISA (e.g., RISC-V) only requires supplying new `MOD_ARCH_DIR` / `MOD_SOC_DIR` / `MOD_BOARD_DIR` modules that implement the `__arch_*` and `__soc_*` inline contracts expected by `hal/`.
-- **Runtime callback dispatch instead of upward ISR coupling:** On ARM Cortex-M3, `SysTick_Handler` in `arch/arm-cm3/startup.c` calls `__arch_handle_timer_irq()`, which invokes a runtime function pointer `s_timer_cb` registered by `hal_timer_init(tick_hz, on_tick)`. Neither `startup.c` nor `hal_cpu.c` ever references `sched_tick` by symbol name—so `MOD_KERNEL=none` builds link cleanly with zero scheduler code.
+Users can invent and plug in new modules in any layer via unified `modos_define_*` / `modos_add_module()` helpers and declarative `.conf` files **without editing core CMake scripts**. Every active module automatically registers `MOD_MODULE_<UPPER_NAME>=1` in the generated `${CMAKE_BINARY_DIR}/modos_inc/modos_autoconf.h`, enabling clean compile-time capability checks without manual `#define` bookkeeping.
 
-### Layer 1 (`hal/`)
-- Implements the permanent contracts in `include/hal/` (`hal_cpu.h`, `hal_mem.h`, `hal_uart.h`) by delegating to `__arch_*` and `__soc_*`.
-- `hal/hal_mem.c` unpacks `mem_domain_t` (`stack_base`, `stack_size`, `page_table_root`) into scalar arguments before calling `__arch_mem_switch(...)`, keeping Layer 0 completely unaware of Layer 1 struct definitions.
-- `hal/hal_uart.c` provides early-boot and panic polled serial I/O (including `\n` -> `\r\n` normalization and optional `CONFIG_UART_IRQ_SAFE` critical sections) available before any Layer 3 driver initializes.
+### Compile-Time Include Isolation (`modos_inc/layer0`..`layer4`)
 
-### Layer 2 (`kernel/`)
-- Contains architecture-independent OS policy:
-  - **Boot modules (`kernel/boot/`):** `boot_rtos.c` (`MOD_KERNEL=rtos`) and `boot_baremetal.c` (`MOD_KERNEL=none`). Both declare `extern int main(void) __attribute__((weak));` so static apps and loader-only images (`CONFIG_ENABLE_LOADER=ON`) link without modifying boot code.
-  - **Device registry (`kernel/device.c`) & Public I/O (`kernel/io.c`):** `os_puts()` looks up `"uart0"` via `k_dev_find("uart0")` and falls back to `hal_uart_puts()` if no driver is registered.
-  - **Pluggable schedulers (`kernel/sched/`):** `sched_rr.c` implements preemptive round-robin scheduling, keeping `uintptr_t *sp;` at **offset 0** of `tcb_t` for assembly context switching (`PendSV_Handler` and `__arch_start_first_task`).
-
-### Layer 3 (`drivers/`)
-- Implements device drivers such as `drivers/uart_lm3s.c` on top of Layer 1 HAL (`hal/hal_uart.h`, `hal/hal_cpu.h`) and Layer 2 device/module contracts (`device.h`, `module.h`).
-- Drivers never require hardcoded init calls in `boot_rtos.c` or `boot_baremetal.c`.
-
-### Layer 4 (`examples/` & User Applications)
-- User applications see **only** `include/kernel/public/` (`io.h`, `task.h`, `time.h`).
+`cmake/modos_module.cmake` stages isolated per-layer symlink trees under `${CMAKE_BINARY_DIR}/modos_inc/layer0` .. `layer4` alongside the generated `modos_autoconf.h` (plus private `_passthru/` links only for omitted HAL/kernel units, never exposed to `layer4` when `CONFIG_USERSPACE=ON`). Layer 4 applications are physically blocked at compile time from `#include`-ing Layer 0, Layer 1, or Layer 2 internal headers.
 
 ---
 
-## 2. Compile-Time Include Isolation (`modos_inc/`)
+## 2. Irreducible Layer 0 vs. Full Removability
 
-Rather than passing `-I${CMAKE_SOURCE_DIR}/include` globally (which would let any file silently reach into `kernel/internal/` or `hal/`), the root `CMakeLists.txt` stages isolated symlink trees under `${CMAKE_BINARY_DIR}/modos_inc/`:
+In `modOS`, **"Everything is a module"** means only the canonical `include/` C interface contracts and the **irreducible Layer 0 hardware boot chain** are permanent:
 
-| Staged Root | Exposes | Used By |
+1. **`soc/startup.c` reset vector:** Provides the architectural vector table / reset entry required by silicon to begin executing after reset.
+2. **`board/linker.ld` + `board_config.h`:** Defines physical Flash/RAM regions, clock frequencies, and `.mod_init.*` section placement.
+3. **`crt0` (`.data`/`.bss` + `.mod_init`):** Copies `.data` from ROM/Flash to SRAM, zeroes `.bss`, runs `.mod_init.*`, and hands off `boot_args_t` to weak `os_boot_entry(args)` (or invokes weak `main()` directly when `MOD_KERNEL=none`).
+   - *Why `crt0` stays separate from `Reset_Handler`:* Decoupling `crt0` from the hardware reset vector allows future **non-XIP RAM-loaded targets** (where a bootloader or ELF loader loads the image directly into RAM before jumping to `crt0`) to reuse the exact same runtime setup. `crt0` itself may be written in Assembly, C, C++20, or Rust.
+4. **`arch` ISA flags:** Target compiler/linker ABI flags (`CPU_FLAGS`, e.g., `-mcpu=cortex-m3 -mthumb`).
+
+### Combinatorial Matrix of Removable Modules
+
+Every implementation module above the irreducible boot chain is independently swappable **and removable**:
+
+| Module | Option / Granularity | When Enabled | When Removed (`none` / omitted) |
+| :--- | :--- | :--- | :--- |
+| **Context Switch** | `context.s` | Built into `modos_arch` for task switching | Omitted in `MOD_KERNEL=none` and `baremetal` |
+| **Granular HAL** | `MOD_HAL` / `hal/cpu`, `hal/uart` | Builds active HAL units into `libmodos_hal.a` | Omitting `hal/uart` while keeping `hal/cpu` turns `include/hal/hal_uart.h` into a `static inline` pass-through to `__soc_uart_*`; `MOD_HAL=none` removes `libmodos_hal.a` entirely |
+| **Kernel** | `MOD_KERNEL` | `rtos` or `baremetal` builds `libmodos_kernel.a` | `MOD_KERNEL=none`: `crt0` runs `.mod_init` and `device.h` / `io.h` bind via `static inline` so `Layer 0 + drivers + app` runs with zero kernel or HAL |
+| **Scheduler** | `MOD_SCHEDULER` | `rr`, `composite`, or custom `MOD_SCHEDULER_SRC` | `MOD_SCHEDULER=none`: valid in `baremetal` and `none` |
+| **Memory Mgmt** | `MOD_MM` | `mpu` or `mmu` (`Sv39`) enforcement | `MOD_MM=none`: `hal_mem_init()` / `hal_mem_switch()` expand to `static inline` no-ops |
+| **Allocator** | `MOD_ALLOC` | Page/slab/heap via `include/kernel/internal/alloc.h` | `MOD_ALLOC=none`: static compile-time pools only (`static inline` no-ops) |
+| **Drivers** | `MOD_DRIVER_SRCS` | Builds `libmodos_drivers.a` auto-registered in `.mod_init.2` | `MOD_DRIVER_SRCS=""`: omitted; `os_puts()` falls back to HAL/SoC serial |
+| **Application** | `MOD_APP_DIR` | Builds `libmodos_app.a` against `modos_public_api` | `MOD_APP_DIR=""`: valid when `CONFIG_ENABLE_LOADER=ON` |
+| **Loader** | `CONFIG_ENABLE_LOADER` | Dynamic ELF/app loader in Layer 2 | `OFF`: static firmware image with linked `modos_app` |
+
+### Zero-Overhead Header Contract Pass-Throughs
+
+When a module or sub-module is disabled (`MOD_HAL=none`, `hal/uart` omitted, `MOD_KERNEL=none`, `MOD_MM=none`, or `MOD_ALLOC=none`), the canonical `include/` header switches to `static inline` pass-throughs:
+- **1-to-1 and multi-call HAL forwarding:** With `hal/uart` omitted or `MOD_HAL=none`, `include/hal/hal_uart.h` forwards `hal_uart_putc(c)` directly to `__soc_uart_putc(c)` and implements `hal_uart_puts(s)` inline (including `\n` -> `\r\n` normalization) without building `libmodos_hal.a`.
+- **Kernel-less direct bindings (`MOD_KERNEL=none`):** `include/kernel/internal/device.h` and `include/kernel/public/io.h` resolve directly to inline/static dispatch so `arch + soc + board + drivers + app` compiles with zero kernel or HAL libraries.
+
+---
+
+## 3. Three Execution Tiers & Configurable OS Spectrum
+
+`modOS` supports three execution tiers:
+1. **`MOD_KERNEL=rtos`:** Full kernel boot (`kernel/boot_rtos/`) + pluggable scheduler (`kernel/sched_rr/`, etc.) + conditional `context.s` + optional `mm`/`alloc`/`userspace`/`loader`.
+2. **`MOD_KERNEL=baremetal`:** Kernel services (`kernel/device/`, `kernel/io/`, optional `mm`/`alloc`) with `kernel/boot_baremetal/` invoking `main()` -> `hal_cpu_idle()`, without a scheduler or `context.s`.
+3. **`MOD_KERNEL=none`:** Irreducible Layer 0 + `crt0` `.mod_init` + direct `main()`. Zero kernel, zero scheduler, and zero HAL libraries (when HAL modules are omitted).
+
+The **exact same 5-layer bottom-up DAG** scales across six OS paradigms without adding extra vertical layers:
+
+| Paradigm | Configuration Shape | How the 5-Layer DAG Maps |
 | :--- | :--- | :--- |
-| `modos_inc/arch/` | `arch/crt.h` | `modos_arch` |
-| `modos_inc/hal/` | `hal/hal_cpu.h`, `hal_mem.h`, `hal_uart.h` | `modos_hal`, `modos_kernel`, `modos_drivers` |
-| `modos_inc/kernel_internal/` | `kernel/internal/*.h` | `modos_kernel`, `modos_drivers` |
-| `modos_inc/kernel_public/` | `kernel/public/*.h` (`modos_public_api`) | `modos_kernel`, `modos_drivers`, `modos_app` |
-
-If an application under `modos_app` attempts `#include "kernel/internal/sched.h"` or `#include "hal/hal_cpu.h"`, compilation immediately fails with `No such file or directory`.
+| **1. Bare-Metal Firmware** | `MOD_KERNEL=none`, `MOD_HAL=none` | Single execution context; `crt0` runs `.mod_init` and calls `main()` with `static inline` pass-throughs. |
+| **2. Unikernel** | `MOD_KERNEL=rtos` or `baremetal`, `MOD_MM=none`, `CONFIG_USERSPACE=OFF` | Single address space, direct function calls across `include/kernel/public/*.h`, dead code stripped by linker. |
+| **3. Preemptive RTOS** | `MOD_KERNEL=rtos`, `MOD_SCHEDULER=rr` (or `composite`) | `boot_rtos` + pluggable scheduler + deterministic `PendSV`/trap context switch in Layer 0/1. |
+| **4. Full Monolithic OS** | `MOD_KERNEL=rtos`, `MOD_MM=mm_sv39`, `VFS`, `CONFIG_ENABLE_LOADER=ON` | Layer 2 hosts `Sv39` MMU, `VFS`, and ELF `loader`; Layer 3 runs in-kernel drivers; Layer 4 runs isolated user ELFs. |
+| **5. Microkernel** | `MOD_KERNEL=rtos`, `CONFIG_USERSPACE=ON`, `SVC`/`ecall` IPC | `SVC`/`ecall` transport sits behind `include/kernel/public/*.h`; drivers and services run unprivileged in Layer 4 over IPC. |
+| **6. Host Hypervisor & Guest VM** | Host: `EL2`/`H-ext`/`VT-x` (L0/1) + `kernel/hv/` (L2); Guest: additive `soc/`/`board/`/`drivers/` | Host schedules `vCPU`s in Layer 2 `kernel/hv/` with `virtio-*` backends in Layer 3/4. Guest VMs (full, hardware-assisted, or paravirtualized) swap only `soc/`/`board/`/`drivers/` with zero edits to `kernel/` or `app/`. |
 
 ---
 
-## 3. Prioritized `.mod_init` Auto-Registration
+## 4. Boot Sequence & Dynamic Module Lifecycle
 
-Modules register initialization functions without touching central boot code using macros in `include/kernel/internal/module.h`:
+`modOS` executes a deterministic startup sequence:
 
-```c
-MOD_INIT_EARLY(fn);   /* Placed in .mod_init.1 — runs first  */
-MOD_INIT_DRIVER(fn);  /* Placed in .mod_init.2 — runs second */
-MOD_INIT_SUBSYS(fn);  /* Placed in .mod_init.3 — runs third  */
+```text
+Reset_Handler (passes boot_args_t *args; NULL on Cortex-M3)
+  -> crt0 (.data copy, .bss zero)
+  -> .mod_init.1 (MOD_INIT_EARLY)
+  -> .mod_init.2 (MOD_INIT_DRIVER)
+  -> .mod_init.3 (MOD_INIT_SUBSYS)
+  -> .mod_init.4 (MOD_INIT_APP)
+  -> os_boot_entry(args) [rtos: hal/sched init -> main() -> sched_start();
+                          baremetal: hal init -> main() -> hal_cpu_idle() loop]
+     OR direct main() [when MOD_KERNEL=none and os_boot_entry is NULL]
 ```
 
-1. **Linker Section Placement:** Each macro creates a `static const mod_init_fn_t` pointer tagged with `__attribute__((section(".mod_init.<priority>"), used))`.
-2. **Linker Sorting (`boards/lm3s6965evb/linker.ld`):**
-   ```ld
-   .mod_init :
-   {
-       . = ALIGN(4);
-       __mod_init_start = .;
-       KEEP(*(SORT(.mod_init.*)))
-       __mod_init_end = .;
-       . = ALIGN(4);
-       _etext = .;
-   } > FLASH
-   ```
-   `SORT(.mod_init.*)` orders `.mod_init.1`, `.mod_init.2`, and `.mod_init.3` deterministically in Flash, and `_etext` is placed right after `.mod_init` so `.data`'s Flash load image (`AT (_etext)`) never overlaps the init table.
-3. **Whole-Archive Linking:** Because driver object files are otherwise unreferenced by `boot_rtos.c`, `kernel.elf` links `modos_drivers` and `modos_kernel` (alongside `modos_arch` and `modos_app`) inside `-Wl,--whole-archive ... -Wl,--no-whole-archive` so `.mod_init.*` symbols are never stripped by the linker.
-4. **Boot Execution:** `kernel_boot()` iterates `__mod_init_start` to `__mod_init_end` and invokes each registered function pointer in priority order.
+### Static vs. Dynamic Module Registration (`.mod_init.*` vs. `.mod_meta`)
+
+Identical module source code works in both monolithic static images and dynamically loaded `.elf` modules:
+- **Static build (`STATIC`):** `MOD_INIT_DRIVER(fn)` and `MOD_INIT_SUBSYS(fn)` place function pointers into `.mod_init.1`..`.mod_init.4`, sorted by `boards/<board>/linker.ld` (`KEEP(*(SORT(.mod_init.*)))`) and linked with `-Wl,--whole-archive`.
+- **Dynamic build (`DYNAMIC` `.elf`):** The same `MOD_INIT_*` macros emit `.mod_meta` (`mod_module_desc_t`) descriptors containing entry/exit metadata and dependency tags so the Layer 2 ELF loader can load, resolve, and initialize modules at runtime without modifying driver or subsystem code.
 
 ---
 
-## 4. Roadmap
+## 5. Future-Proofing ABI Contracts
 
-The permanent contracts already include extension points for upcoming stages:
-- **Stage 2 — Cooperative Yield & Timed Sleep:** `os_task_yield()` in `include/kernel/public/task.h`, `os_sleep_ms()` / `os_get_ticks()` in `include/kernel/public/time.h`, and `tcb_t.wake_tick` in `include/kernel/internal/sched.h`.
-- **Stage 3 — ARMv7-M MPU Task Isolation:** `CONFIG_ENABLE_MPU`, power-of-2 `CONFIG_TASK_STACK_SIZE` alignment, and `hal_mem_switch(&next_tcb->mem)` hooking `__arch_mem_switch()`.
-- **Stage 4 — SVC Syscalls, VFS/Filesystems & Dynamic ELF Loader:** `CONFIG_ENABLE_LOADER` (weak `main()` allows loader-only boots with `MOD_APP_DIR=""`), plus `kernel/mm/`, `kernel/sync/`, and `kernel/vfs/`.
-- **Stage 5 — RISC-V (RV32/RV64) & MMU Support:** `hal_irq_state_t` typed as `uintptr_t`, `mem_domain_t.page_table_root`, and `CONFIG_ENABLE_MMU` wired through a new `arch/riscv/` module without modifying `kernel/`.
+The permanent contracts in `include/` lock in key ABI invariants before Stage 2+ features land:
+
+- **`tcb_t` Layout (`include/kernel/internal/sched.h`):**
+  - `uintptr_t *sp;` is pinned at **offset 0** so assembly context switchers (`PendSV_Handler`, `__arch_start_first_task`) load and store SP directly via `[tcb_ptr]`.
+  - `mem_domain_t mem;` carries stack bounds (`stack_base`, `stack_size`) or MMU roots (`page_table_root`).
+  - Opaque `uintptr_t sched_priv;` lets pluggable schedulers attach per-task policy state without altering `tcb_t`.
+- **Architecture-Width Types:** Uses `uintptr_t`, `size_t`, and configurable `mod_tick_t` (32-bit by default, or 64-bit via `CONFIG_64BIT_TICKS`) across 32-bit Cortex-M, 32/64-bit RISC-V, and x86_64.
+- **Weak Arch-to-Kernel Hooks & Early Boot Forwarding:**
+  - Standardized weak hooks (`__arch_on_tick`, `__arch_on_reschedule`, `__arch_on_syscall`) keep Layer 0 trap handlers decoupled from Layer 2 policies.
+  - `boot_args_t` (`include/arch/crt.h`) forwards early bootloader/hypervisor registers (e.g., DTB address or hypervisor boot arguments) from `Reset_Handler` -> `crt0` -> `os_boot_entry(args)`.
+
+---
+
+## 6. Multi-Language Module Support (C, C++20, Rust)
+
+Only the canonical `include/**/*.h` C interface headers and low-level CPU context-switch assembly (`context.s`) have fixed language requirements. Every other module across Layers 0–4 can be written in:
+- **C:** Freestanding C (`-ffreestanding -nostdlib`) directly implementing `include/` contracts.
+- **C++20:** Compiled with `-fno-exceptions -fno-rtti`, using optional `include/cpp/*.hpp` `concept` adapters to verify contracts at compile time before exporting `extern "C"` symbols via `modos_add_module()`.
+- **`#![no_std]` Rust:** Compiled as a `staticlib` (`#[repr(C)]` structs, `#[export_name = "..."]`, `#[link_section = ".mod_init.*"]`), with optional `include/rust/` / `bindgen` trait adapters via `modos_add_module()`.
