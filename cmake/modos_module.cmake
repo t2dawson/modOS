@@ -33,7 +33,7 @@ include_guard(GLOBAL)
 #   layer0: common, arch, soc, board (+ active arch/soc/board dirs)
 #   layer1: common, arch, soc, board, hal (+ active arch/soc/board dirs)
 #   layer2: common, hal, kernel/internal, kernel/public (NO arch/, soc/, board/)
-#   layer3: common, hal, kernel/public (NO arch/, soc/, board/, kernel/internal/)
+#   layer3: common, kernel/public ONLY (NO arch/, soc/, board/, hal/, kernel/internal/)
 #   layer4: common, kernel/public ONLY (NO arch/, soc/, board/, hal/, kernel/internal/)
 # -----------------------------------------------------------------------------
 function(modos_init_layer_staging)
@@ -83,10 +83,8 @@ function(modos_init_layer_staging)
     file(CREATE_LINK "${CMAKE_SOURCE_DIR}/include/kernel/public"
         "${_inc_root}/layer2/kernel/public" SYMBOLIC)
 
-    # Layer 3: common/*.h + hal/*.h + kernel/public/*.h (kernel/internal/ stays strictly Layer 2!)
+    # Layer 3: common/*.h + kernel/public/*.h ONLY (drivers are 100% bus/MMIO-contract-driven!)
     file(MAKE_DIRECTORY "${_inc_root}/layer3/kernel")
-    file(CREATE_LINK "${CMAKE_SOURCE_DIR}/include/hal"
-        "${_inc_root}/layer3/hal" SYMBOLIC)
     file(CREATE_LINK "${CMAKE_SOURCE_DIR}/include/kernel/public"
         "${_inc_root}/layer3/kernel/public" SYMBOLIC)
 
@@ -110,6 +108,94 @@ function(modos_init_layer_staging)
         add_library(modos_public_api INTERFACE)
         target_link_libraries(modos_public_api INTERFACE modos_layer4_iface)
     endif()
+endfunction()
+
+# -----------------------------------------------------------------------------
+# Standalone Out-of-Tree Public SDK Exporter (${CMAKE_BINARY_DIR}/sdk/)
+#
+# Exports a clean, self-contained SDK tree for external out-of-tree drivers and
+# user applications:
+#   - ${CMAKE_BINARY_DIR}/sdk/include/kernel/public/*.h
+#   - ${CMAKE_BINARY_DIR}/sdk/include/common/*.h
+#   - ${CMAKE_BINARY_DIR}/sdk/include/modos_autoconf.h
+#   - ${CMAKE_BINARY_DIR}/sdk/lib/libmodos_public_api.a
+#
+# Strictly excludes include/kernel/internal/, include/hal/, include/arch/,
+# include/soc/, and include/board/.
+# -----------------------------------------------------------------------------
+function(modos_export_public_sdk)
+    set(_sdk_root "${CMAKE_BINARY_DIR}/sdk")
+    set(_sdk_inc  "${_sdk_root}/include")
+    set(_sdk_lib  "${_sdk_root}/lib")
+
+    # Purge any previous SDK tree on reconfigure so forbidden headers never linger.
+    file(REMOVE_RECURSE "${_sdk_root}")
+    file(MAKE_DIRECTORY
+        "${_sdk_inc}/common"
+        "${_sdk_inc}/kernel/public"
+        "${_sdk_lib}"
+    )
+
+    file(GLOB _pub_hdrs CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/include/kernel/public/*.h")
+    file(GLOB _com_hdrs CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/include/common/*.h")
+    set(_autoconf_src "${CMAKE_BINARY_DIR}/modos_inc/modos_autoconf.h")
+
+    set(_sdk_copied_hdrs "")
+
+    foreach(_hdr IN LISTS _pub_hdrs)
+        get_filename_component(_hname "${_hdr}" NAME)
+        set(_dst "${_sdk_inc}/kernel/public/${_hname}")
+        configure_file("${_hdr}" "${_dst}" COPYONLY)
+        add_custom_command(
+            OUTPUT "${_dst}"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_hdr}" "${_dst}"
+            DEPENDS "${_hdr}"
+            VERBATIM
+        )
+        list(APPEND _sdk_copied_hdrs "${_dst}")
+    endforeach()
+
+    foreach(_hdr IN LISTS _com_hdrs)
+        get_filename_component(_hname "${_hdr}" NAME)
+        set(_dst "${_sdk_inc}/common/${_hname}")
+        configure_file("${_hdr}" "${_dst}" COPYONLY)
+        add_custom_command(
+            OUTPUT "${_dst}"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_hdr}" "${_dst}"
+            DEPENDS "${_hdr}"
+            VERBATIM
+        )
+        list(APPEND _sdk_copied_hdrs "${_dst}")
+    endforeach()
+
+    set(_autoconf_dst "${_sdk_inc}/modos_autoconf.h")
+    configure_file("${_autoconf_src}" "${_autoconf_dst}" COPYONLY)
+    add_custom_command(
+        OUTPUT "${_autoconf_dst}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_autoconf_src}" "${_autoconf_dst}"
+        DEPENDS "${_autoconf_src}"
+        VERBATIM
+    )
+    list(APPEND _sdk_copied_hdrs "${_autoconf_dst}")
+
+    # Build static public API archive into ${CMAKE_BINARY_DIR}/sdk/lib/libmodos_public_api.a.
+    set(_sdk_abi_src "${CMAKE_BINARY_DIR}/modos_sdk_abi.c")
+    file(WRITE "${_sdk_abi_src}"
+        "/* modOS out-of-tree public SDK ABI marker. */\n"
+        "const unsigned int __modos_public_sdk_abi_v1 = 1U;\n"
+    )
+
+    add_library(modos_public_api_sdk STATIC "${_sdk_abi_src}")
+    target_link_libraries(modos_public_api_sdk PUBLIC modos_public_api)
+    set_target_properties(modos_public_api_sdk PROPERTIES
+        ARCHIVE_OUTPUT_DIRECTORY "${_sdk_lib}"
+        OUTPUT_NAME "modos_public_api"
+    )
+
+    add_custom_target(modos_sdk ALL
+        DEPENDS modos_public_api_sdk ${_sdk_copied_hdrs}
+        COMMENT "Exporting standalone modOS public SDK -> ${_sdk_root}"
+    )
 endfunction()
 
 # Helper: sanitize an identifier into an uppercase C macro suffix.

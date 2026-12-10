@@ -66,3 +66,8 @@ if(_modos_static_libs)
         ${_modos_static_libs}
     )
 endif()
+
+# -----------------------------------------------------------------------------
+# 5. Export Standalone Out-of-Tree Public SDK (${CMAKE_BINARY_DIR}/sdk/)
+# -----------------------------------------------------------------------------
+modos_export_public_sdk()

@@ -12,13 +12,13 @@ Only the canonical `include/` C interface contracts (`common/`, `arch/`, `soc/`,
 
 ```text
 Layer 4: Application (apps/*, examples/*)                         [modos_app]
-   |  include/kernel/public/*.h ONLY (direct call or SVC/ecall)
+   |  include/kernel/public/*.h ONLY (+ standalone build/sdk/ export)
    v
-Layer 3: Device Drivers (drivers/*)                           [modos_drivers]
-   |  Auto-registered via MOD_INIT_DRIVER (.mod_init.2 / .mod_meta)
+Layer 3: Bus-Agnostic Device Drivers (drivers/console, ...)   [modos_drivers]
+   |  include/kernel/public/*.h ONLY (os_bus_*, os_mmio_t, k_device_ops_t)
    v
-Layer 2: Kernel Core (kernel/: boot_*, sched_*, mm_*, vfs, hv) [modos_kernel]
-   |  Pluggable boot, schedulers, MM, allocators, or MOD_KERNEL=none
+Layer 2: Kernel Core (kernel/: boot_*, bus, time, sched_*, ...) [modos_kernel]
+   |  Pluggable boot, generic bus router, schedulers, MM, or MOD_KERNEL=none
    v
 Layer 1: Hardware Abstraction (hal/cpu, hal/uart, or inline)      [modos_hal]
    |  C wrappers or static inline pass-throughs (MOD_HAL=none)
@@ -35,10 +35,10 @@ modOS/
 ├── soc/        # Layer 0 BSP: SoC MMIO register maps & stateless primitives (lm3s6965/)
 ├── boards/     # Layer 0 BSP: board.cmake, board_config.h, linker.ld (lm3s6965evb/)
 ├── runtime/    # Layer 0 BSP: language-agnostic .data/.bss + .mod_init startup (runtime.c)
-├── hal/        # Layer 1: granular HAL modules (cpu/, mem/, uart/ — independently removable)
-├── kernel/     # Layer 2: boot_rtos/, boot_baremetal/, sched_rr/, device/, io/ (or MOD_KERNEL=none)
-├── drivers/    # Layer 3: auto-registered device drivers (.mod_init.2 / .mod_meta)
-├── examples/   # Layer 4: isolated user applications (modos_public_api / layer4 only)
+├── hal/        # Layer 1: exclusive system HALs (cpu/, mem/) & multi-instance bus HALs (uart/)
+├── kernel/     # Layer 2: boot_rtos/, boot_baremetal/, bus/, time/, sched_rr/, device/, io/
+├── drivers/    # Layer 3: bus-agnostic device drivers (console/ — zero silicon/HAL includes)
+├── examples/   # Layer 4: isolated user applications (+ standalone build/sdk/ export)
 └── docs/       # Architecture, configuration, module authoring, and rubric docs
 ```
 

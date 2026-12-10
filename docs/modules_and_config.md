@@ -48,7 +48,7 @@ modos_add_hal(hal/cpu)
 modos_add_hal(hal/mem)
 modos_add_hal(hal/uart)
 
-modos_add_static_driver(drivers)
+modos_add_static_driver(drivers/console)
 modos_add_static_app(examples/01_uart_multitask)
 ```
 
@@ -98,8 +98,8 @@ Whether a module links **`STATIC`** directly into `kernel.elf` (via `.mod_init.*
 | **Layer 0** (`arch/`, `soc/`, `boards/`, `runtime/`) | Silicon, vectors, SoC/board contracts, runtime, `context.s` | **Strictly `STATIC`** | Required before any loader exists; each claims `PROVIDES_EXCLUSIVE` (`ARCH`, `SOC`, `BOARD`, `RUNTIME`). |
 | **Layer 1** (`hal/`) | Exclusive system HALs (`hal/cpu`, `hal/mem`, `hal/timer` via `PROVIDES_EXCLUSIVE`) & multi-instance bus HALs (`hal/uart`, `hal/i2c`, `hal/spi` via `PROVIDES` + `hal_bus_ops_t`) | **Strictly `STATIC`** | Bootstrap dependency for kernel/loader; omitted units compile as zero-overhead `static inline` pass-throughs (`MOD_HAS_HAL_* == 0`). |
 | **Layer 2** (`kernel/`) | `boot_*` (`BOOT`), `bus` (`BUS`), `time` (`TIME`), `sched_*` (`SCHED`), `device` (`DEVICE`), `io` (`IO`), `hw` (`HW`), `mm_*`, `alloc_*`, `vfs`, `hv` | **`STATIC` default** (opt-in `ALLOW_DYNAMIC TRUE`) | Core boot/bus/time/MM/scheduler are static; optional subsystems (e.g., `vfs`, filesystems) may opt into `ALLOW_DYNAMIC TRUE`. |
-| **Layer 3** (`drivers/`) | Device & bus drivers | **`STATIC` or `DYNAMIC`** | Linked into `kernel.elf` via `.mod_init.2` or built into `build/rootfs/modules/` via `.mod_meta`. |
-| **Layer 4** (`examples/`, `apps/`) | User applications & services | **`STATIC` or `DYNAMIC`** | Linked via `modos_app` or built into `build/rootfs/bin/` for the ELF loader. |
+| **Layer 3** (`drivers/`) | Bus-agnostic device drivers (e.g., `drivers/console` over `os_bus_*`) | **`STATIC` or `DYNAMIC`** | Compiled strictly against `common/` + `kernel/public/`; linked via `.mod_init.2` or built into `build/rootfs/modules/` via `.mod_meta`. |
+| **Layer 4** (`examples/`, `apps/`) | User applications, services, & out-of-tree SDK (`build/sdk/`) | **`STATIC` or `DYNAMIC`** | Compiled strictly against `common/` + `kernel/public/` (`modos_sdk` exports `build/sdk/{include,lib}`). |
 
 ### Configure-Time (`FATAL_ERROR`) & Compile-Time (`#error`) Guards
 

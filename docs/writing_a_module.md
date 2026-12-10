@@ -106,21 +106,21 @@ typedef struct sched_ops {
 ### C Driver Module (`STATIC` or `DYNAMIC`)
 
 ```c
-/* drivers/my_uart_console.c */
+/* drivers/my_console.c — zero hardcoded bus names! */
 #include <stddef.h>
 #include "common/module.h"
 #include "kernel/public/bus.h"
 #include "kernel/public/device.h"
 
-static os_bus_t s_uart_bus = OS_BUS_INVALID;
+static os_bus_t s_stream_bus = OS_BUS_INVALID;
 
 static int my_console_write(void *priv, const void *buf, size_t len)
 {
     (void)priv;
-    if (buf == NULL || s_uart_bus < 0) {
+    if (buf == NULL || s_stream_bus < 0) {
         return -1;
     }
-    return os_bus_write(s_uart_bus, buf, len);
+    return os_bus_write(s_stream_bus, buf, len);
 }
 
 static const k_device_ops_t my_console_ops = {
@@ -134,15 +134,31 @@ static k_device_t my_console_dev = {
     .next = NULL,
 };
 
-static void register_my_console(void)
+static int my_console_probe(const os_dev_bind_t *bind)
 {
-    if (os_bus_open("uart0", &s_uart_bus) == 0) {
-        (void)k_dev_register(&my_console_dev);
+    if (bind == NULL || bind->bus_name == NULL) {
+        return -1;
     }
+    if (os_bus_open(bind->bus_name, &s_stream_bus) < 0) {
+        return -1;
+    }
+    my_console_dev.name = (bind->name != NULL) ? bind->name : "console";
+    return k_dev_register(&my_console_dev);
+}
+
+static k_driver_t my_console_driver = {
+    .compatible = "modos,console",
+    .probe      = my_console_probe,
+};
+
+/* Matched order-independently against board/DTB os_dev_bind_t entries. */
+static void register_my_console_driver(void)
+{
+    (void)k_driver_register(&my_console_driver);
 }
 
 /* Emits .mod_init.2 in STATIC builds or .mod_meta in DYNAMIC builds. */
-MOD_INIT_DRIVER(register_my_console);
+MOD_INIT_DRIVER(register_my_console_driver);
 ```
 
 ### C++20 Application Module (`-fno-exceptions -fno-rtti` + `concept`)
@@ -225,3 +241,16 @@ pub extern "C" fn rust_sensor_init() {
 #[used]
 static RUST_SENSOR_HOOK: extern "C" fn() = rust_sensor_init;
 ```
+
+---
+
+## 4. Standalone Out-of-Tree Public SDK (`${CMAKE_BINARY_DIR}/sdk/`)
+
+Every build (or `cmake --build build --target modos_sdk`) exports a self-contained public SDK tree under `${CMAKE_BINARY_DIR}/sdk/`:
+
+- `build/sdk/include/kernel/public/*.h` (`bus.h`, `device.h`, `hw.h`, `io.h`, `task.h`, `time.h`)
+- `build/sdk/include/common/*.h` (`config_check.h`, `module.h`)
+- `build/sdk/include/modos_autoconf.h`
+- `build/sdk/lib/libmodos_public_api.a`
+
+Internal and hardware headers (`include/kernel/internal/`, `include/hal/`, `include/arch/`, `include/soc/`, `include/board/`) are strictly excluded, letting external C, C++20, or `#![no_std]` Rust drivers and applications compile out-of-tree against `-Ibuild/sdk/include` and drop into `modos_add_module(<path>.a|.elf ...)` cleanly.

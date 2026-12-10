@@ -4,21 +4,20 @@
 /*
  * Capability: PROVIDES_EXCLUSIVE DEVICE
  *
- * Public Kernel Contract: Extensible Device Model & Intrusive Registry.
+ * Public Kernel Contract: Extensible Device Model, Driver Matching & Registry.
  *
  * Visibility: Layer 2 (kernel/), Layer 3 (drivers/), and Layer 4 (apps/).
- * Promoting `device.h` to `include/kernel/public/` keeps `include/kernel/internal/`
- * 100% private to Layer 2 while letting Layer 3 drivers and kernel-less builds
- * share one uniform `k_device_ops_t` contract.
  *
- * Capability-gated removability (MOD_HAS_DEVICE):
- *   - When `MOD_HAS_DEVICE == 1` (`kernel/device` active), emits extern
- *     declarations backed by `kernel/device/device.c`.
- *   - When `MOD_HAS_DEVICE == 0` (e.g., `MOD_KERNEL=none`), provides
- *     zero-overhead `static inline` intrusive-list registration and lookup
- *     backed by a single weak `.bss` head pointer (`__modos_inline_dev_head`),
- *     supporting unlimited static/dynamic devices with zero fixed array caps
- *     and zero Layer 0 `runtime.c` coupling.
+ * Order-Independent Driver / Hardware Binding Model:
+ *   - Board binding fragments (or future runtime DTB / bus enumerators)
+ *     register hardware topology descriptors (`os_dev_bind_t`) via
+ *     `k_dev_bind_register()`.
+ *   - Bus- and silicon-agnostic Layer 3 drivers register `k_driver_t`
+ *     descriptors (`compatible` + `probe`) via `k_driver_register()`.
+ *   - `kernel/device` (or the inline `!MOD_HAS_DEVICE` fallback) matches
+ *     `compatible` strings in either registration order and invokes
+ *     `drv->probe(bind)` automatically—eliminating hardcoded bus names (such as
+ *     `"uart0"`) from driver source code.
  */
 
 #include <stddef.h>
@@ -30,17 +29,33 @@
 extern "C" {
 #endif
 
+struct k_driver;
+
 /*
- * Bus- and address-agnostic probe binding descriptor passed to portable Layer 3
- * drivers so a single driver can bind across I2C, SPI, UART, or MMIO targets.
+ * Bus- and address-agnostic hardware binding descriptor. Must reside in
+ * writable `.data`/`.bss` RAM so `bound_drv` and `next` can be updated in place.
  */
 typedef struct os_dev_bind {
-	const char *name;       /* Logical device name (e.g. "console", "imu0"). */
-	const char *compatible; /* Hardware/protocol match string. */
-	int         bus_handle; /* Bound os_bus_t handle (-1 if MMIO or virtual). */
-	uintptr_t   addr;       /* Bus target address or MMIO handle (0 if N/A). */
-	uint32_t    irq;        /* Optional hardware IRQ number (0 if polled). */
+	const char            *name;       /* Logical device name (e.g. "console"). */
+	const char            *compatible; /* Driver match tag (e.g. "modos,console"). */
+	const char            *bus_name;   /* Parent bus instance (e.g. "uart0", "i2c1"). */
+	int                    bus_handle; /* Optional pre-opened bus handle (-1 if N/A). */
+	uintptr_t              addr;       /* Bus target address or MMIO handle (0 if N/A). */
+	uint32_t               irq;        /* Optional hardware IRQ line (0 if polled). */
+	const struct k_driver *bound_drv;  /* Active driver bound to this node (or NULL). */
+	struct os_dev_bind    *next;       /* Intrusive list link. */
 } os_dev_bind_t;
+
+/*
+ * Bus-agnostic driver descriptor matched by `compatible` against `os_dev_bind_t`.
+ * Must reside in writable `.data`/`.bss` RAM so `next` can be linked in place.
+ */
+typedef struct k_driver {
+	const char *compatible; /* e.g., "modos,console", "bosch,bme280" */
+	int (*probe)(const os_dev_bind_t *bind);
+	void (*remove)(const os_dev_bind_t *bind);
+	struct k_driver *next;
+} k_driver_t;
 
 /*
  * Extensible character/block/MMIO device operations table.
@@ -72,9 +87,14 @@ int k_dev_register(k_device_t *dev);
 int k_dev_unregister(k_device_t *dev);
 const k_device_t *k_dev_find(const char *name);
 
-#else /* !MOD_HAS_DEVICE: inline intrusive linked list via weak .bss head. */
+int k_driver_register(k_driver_t *drv);
+int k_dev_bind_register(os_dev_bind_t *bind);
 
-__attribute__((weak)) k_device_t *__modos_inline_dev_head;
+#else /* !MOD_HAS_DEVICE: inline intrusive linked lists via weak .bss heads. */
+
+__attribute__((weak)) k_device_t    *__modos_inline_dev_head;
+__attribute__((weak)) k_driver_t    *__modos_inline_drv_head;
+__attribute__((weak)) os_dev_bind_t *__modos_inline_bind_head;
 
 static inline int _k_dev_str_eq(const char *a, const char *b)
 {
@@ -142,6 +162,70 @@ static inline int k_dev_unregister(k_device_t *dev)
 	}
 
 	return -1;
+}
+
+static inline int k_driver_register(k_driver_t *drv)
+{
+	if (drv == NULL || drv->compatible == NULL || drv->probe == NULL) {
+		return -1;
+	}
+
+	for (k_driver_t *cur = __modos_inline_drv_head;
+	     cur != NULL;
+	     cur = cur->next) {
+		if (cur == drv) {
+			return -1;
+		}
+	}
+
+	drv->next = __modos_inline_drv_head;
+	__modos_inline_drv_head = drv;
+
+	for (os_dev_bind_t *b = __modos_inline_bind_head;
+	     b != NULL;
+	     b = b->next) {
+		if (b->bound_drv == NULL && b->compatible != NULL &&
+		    _k_dev_str_eq(b->compatible, drv->compatible)) {
+			if (drv->probe(b) == 0) {
+				b->bound_drv = drv;
+			}
+		}
+	}
+
+	return 0;
+}
+
+static inline int k_dev_bind_register(os_dev_bind_t *bind)
+{
+	if (bind == NULL || bind->compatible == NULL) {
+		return -1;
+	}
+
+	for (os_dev_bind_t *cur = __modos_inline_bind_head;
+	     cur != NULL;
+	     cur = cur->next) {
+		if (cur == bind) {
+			return -1;
+		}
+	}
+
+	bind->bound_drv = NULL;
+	bind->next = __modos_inline_bind_head;
+	__modos_inline_bind_head = bind;
+
+	for (k_driver_t *drv = __modos_inline_drv_head;
+	     drv != NULL;
+	     drv = drv->next) {
+		if (drv->compatible != NULL &&
+		    _k_dev_str_eq(bind->compatible, drv->compatible)) {
+			if (drv->probe(bind) == 0) {
+				bind->bound_drv = drv;
+				break;
+			}
+		}
+	}
+
+	return 0;
 }
 
 #endif /* MOD_HAS_DEVICE */

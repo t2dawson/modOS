@@ -42,11 +42,11 @@ Verify `#include` statements and staged `modos_inc/layer0`..`layer4` directories
    - `include/kernel/internal/*.h` is staged **ONLY** into `layer2` (100% private to `kernel/`).
    - May include **ONLY** standard headers, `common/*.h`, `modos_autoconf.h`, `hal/*.h`, `kernel/internal/*.h`, and `kernel/public/*.h`. **MUST NEVER** skip Layer 1 to include `arch/*.h`, `soc/*.h`, or `board/*.h`.
 4. **Layer 3 (`drivers/`):**
-   - Device, bus, and filesystem drivers (`STATIC` or `DYNAMIC`), registering `k_device_t` (`k_device_ops_t`) via `MOD_INIT_DRIVER(...)` through `include/kernel/public/device.h` and accessing buses/MMIO through `include/kernel/public/bus.h` & `include/kernel/public/hw.h`.
-   - May include **ONLY** standard headers, `common/*.h`, `modos_autoconf.h`, `hal/*.h`, and `kernel/public/*.h`. **MUST NOT** include `arch/`, `soc/`, `board/`, or `kernel/internal/`.
-5. **Layer 4 (`examples/`, `apps/`):**
-   - User applications and microkernel services (`STATIC` or `DYNAMIC`).
-   - Compiled **ONLY** with `common/*.h`, `modos_autoconf.h`, and `include/kernel/public/*.h` (`modos_public_api` / `layer4`). Physically blocked from `arch/`, `soc/`, `hal/`, and `kernel/internal/` (and `layer4/_passthru` is NEVER staged in any build mode).
+   - Bus- and topology-agnostic device, bus, and filesystem drivers (`STATIC` or `DYNAMIC`, e.g., `drivers/console` [`PROVIDES CONSOLE`]), registering `k_driver_t` (`compatible` + `probe`) via `k_driver_register()` (`MOD_INIT_DRIVER(...)`) and matching order-independently against static board binding tables (`k_dev_bind_register()`) or runtime DTB enumerators—never hardcoding board bus names (such as `"uart0"`) in driver code (`grep -rn "uart" drivers/` must return zero matches).
+   - Compiled **ONLY** with `common/*.h`, `modos_autoconf.h`, and `include/kernel/public/*.h` (`layer3`). **MUST NEVER** include `arch/`, `soc/`, `board/`, `hal/`, or `kernel/internal/`.
+5. **Layer 4 (`examples/`, `apps/`, & `${CMAKE_BINARY_DIR}/sdk/`):**
+   - User applications, microkernel services (`STATIC` or `DYNAMIC`), and the standalone out-of-tree Public SDK (`modos_sdk` -> `${CMAKE_BINARY_DIR}/sdk/`).
+   - Compiled **ONLY** with `common/*.h`, `modos_autoconf.h`, and `include/kernel/public/*.h` (`modos_public_api` / `layer4`). Physically blocked from `arch/`, `soc/`, `board/`, `hal/`, and `kernel/internal/` (`${CMAKE_BINARY_DIR}/sdk/include/` MUST contain ONLY `common/`, `kernel/public/`, and `modos_autoconf.h`).
 
 ---
 
@@ -77,9 +77,8 @@ Verify `#include` statements and staged `modos_inc/layer0`..`layer4` directories
    - `grep -rnE '#include\s+"(hal|kernel|drivers|examples)/' arch/ soc/ boards/ runtime/ include/arch/ include/soc/ include/board/ include/common/`
    - `grep -rnE '#include\s+"(kernel|drivers|examples)/' hal/ include/hal/`
    - `grep -rnE '#include\s+"(arch|soc|board|drivers|examples)/' kernel/ include/kernel/`
-   - `grep -rnE '#include\s+"kernel/internal/' drivers/ examples/ include/kernel/public/`
-   - `grep -rnE '#include\s+"(arch|soc|board|hal|kernel/internal)/' include/kernel/public/ examples/`
-3. **Capability (`PROVIDES` / `PROVIDES_EXCLUSIVE` / `MOD_HAS_*` / `MOD_COUNT_*`) & Pass-Through Compliance:** Verify zero filename-regex checks and zero hardcoded singleton lists in `cmake/`, verify duplicate `PROVIDES_EXCLUSIVE` tokens trigger `FATAL_ERROR` naming both conflicting modules, verify `MOD_HAS_*` pass-throughs (`MOD_HAL=none`, partial HAL, `MOD_HAS_BUS=0`, `MOD_HAS_TIME=0` with no hardcoded clock fallback, `MOD_HAS_DEVICE=0`, `MOD_HAS_IO=0`, `MOD_KERNEL=none`), verify zero device/bus symbols in `runtime/runtime.c` and `include/common/`, verify `kernel/time` has zero `sched.h` / `sched_tick()` coupling, verify `MOD_HAS_HAL_CPU == 0 && MOD_HAS_SCHED == 1` binds `__arch_on_reschedule` (and `__arch_on_tick` in `time.c`) inside `.c` files without `#include "arch/*.h"`, and verify `extern "C"` guards on all `include/kernel/public/*.h`.
+   - `grep -rnE '#include\s+"(arch|soc|board|hal|kernel/internal)/' drivers/ examples/ include/kernel/public/`
+3. **Standalone Public SDK & Capability (`PROVIDES` / `PROVIDES_EXCLUSIVE` / `MOD_HAS_*` / `MOD_COUNT_*`) Compliance:** Verify `${CMAKE_BINARY_DIR}/sdk/include/` contains ONLY `kernel/public/`, `common/`, and `modos_autoconf.h` (zero internal or hardware headers), verify zero filename-regex checks and zero hardcoded singleton lists in `cmake/`, verify duplicate `PROVIDES_EXCLUSIVE` tokens trigger `FATAL_ERROR` naming both conflicting modules, verify `MOD_HAS_*` pass-throughs (`MOD_HAL=none`, partial HAL, `MOD_HAS_BUS=0`, `MOD_HAS_TIME=0` with no hardcoded clock fallback, `MOD_HAS_DEVICE=0`, `MOD_HAS_IO=0`, `MOD_KERNEL=none`), verify zero device/bus symbols in `runtime/runtime.c` and `include/common/`, verify `kernel/time` has zero `sched.h` / `sched_tick()` coupling, verify `MOD_HAS_HAL_CPU == 0 && MOD_HAS_SCHED == 1` binds `__arch_on_reschedule` (and `__arch_on_tick` in `time.c`) inside `.c` files without `#include "arch/*.h"`, and verify `extern "C"` guards on all `include/kernel/public/*.h`.
 4. **Single-Definition `MOD_FUNC_IMPL` & Clean Compile:** Confirm zero `MOD_FUNC_IMPL` definitions appear in multi-included headers, and build with `-Wall -Wextra -ffreestanding -nostdlib -g -O0` with **zero compiler or linker warnings**, verifying `__typeof__`-checked `MOD_FUNC_IMPL` aliases and conditional `context.s`.
 5. **Multi-Config QEMU Boot Verification (`qemu-system-arm -M lm3s6965evb -nographic -icount shift=3`):**
    - `configs/lm3s6965_rtos.conf`

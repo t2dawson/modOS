@@ -10,10 +10,10 @@ This document describes the converged 5-layer architecture of `modOS`: how every
 
 ```text
 Layer 4: Application (apps/*, examples/*, user services)        [modos_app]
-   |  #include "kernel/public/*.h" ONLY (direct call or SVC/ecall)
+   |  #include "kernel/public/*.h" ONLY (+ standalone build/sdk/ export)
    v
-Layer 3: Device Drivers (drivers/*)                             [modos_drivers]
-   |  #include "kernel/public/{device,bus,hw,io,time}.h", "hal/*.h"
+Layer 3: Device Drivers (drivers/console, ...)                  [modos_drivers]
+   |  #include "kernel/public/{device,bus,hw,io,time}.h" ONLY (NO hal/ or soc/)
    v
 Layer 2: Kernel Core (kernel/: boot_*, bus, time, sched_*, ...) [modos_kernel]
    |  #include "hal/*.h", "kernel/internal/*.h", "kernel/public/*.h"
@@ -30,8 +30,8 @@ Each layer supports multiple independent modules rather than monolithic per-laye
   - *Exclusive core system HALs:* `hal/cpu` (`PROVIDES_EXCLUSIVE HAL_CPU`), `hal/mem` (`PROVIDES_EXCLUSIVE HAL_MEM`), and portable `hal/timer` (`PROVIDES_EXCLUSIVE HAL_TIMER` via `include/hal/hal_timer.h`).
   - *Multi-instance peripheral bus HALs:* `hal/uart` (`PROVIDES HAL_UART HAL_BUS`), plus future `hal/i2c`, `hal/spi`, `hal/can`, `hal/usb_cdc` (`PROVIDES HAL_I2C/HAL_SPI/... HAL_BUS`), all exposing one uniform `hal_bus_ops_t` interface (`include/hal/hal_bus.h`, registered during `MOD_INIT_EARLY` via `hal_bus_register()` and queried via `hal_bus_find()`) so Layer 2's generic bus router and Layer 3 drivers bind to `"uart0"`, `"i2c1"`, `"spi0"`, etc. without per-peripheral kernel wrappers.
 - **Layer 2 (Kernel):** `kernel/boot_rtos` / `kernel/boot_baremetal` (`PROVIDES_EXCLUSIVE BOOT`), `kernel/bus` (`PROVIDES_EXCLUSIVE BUS`, routing `os_bus_*` handles to Layer 1 `hal_bus_dev_t`), `kernel/time` (`PROVIDES_EXCLUSIVE TIME`, notifying decoupled `k_time_register_listener()` callbacks), `kernel/sched_rr` (`PROVIDES_EXCLUSIVE SCHED`), `kernel/device` (`PROVIDES_EXCLUSIVE DEVICE`), `kernel/io` (`PROVIDES_EXCLUSIVE IO`, with early `hal_uart` fallback), plus future `kernel/hw` (`os_mmio_t`), `kernel/mm_sv39`, `kernel/vfs`, `kernel/hv`, `kernel/alloc`
-- **Layer 3:** `drivers/*` (e.g., `drivers/uart_lm3s`)
-- **Layer 4:** `apps/*` / `examples/*`
+- **Layer 3 (Drivers):** Bus- and topology-agnostic drivers (`drivers/console` [`PROVIDES CONSOLE`], future `drivers/i2c_sensor`, `drivers/virtio_blk`) registering `k_driver_t` (`compatible` + `probe`) via `k_driver_register()` (`include/kernel/public/device.h`). Static board binding tables (`configs/boards/*_devices.c` calling `k_dev_bind_register()`) and future runtime DTB bus enumerators feed the exact same `os_dev_bind_t` contract so drivers never hardcode bus names like `"uart0"` (`os_dev_bind_t` `"modos,console"` -> `drivers/console` `probe()` -> `os_bus_open(bind->bus_name)` -> `kernel/bus` -> `hal/uart` `"uart0"`).
+- **Layer 4 (Apps & Public SDK):** `apps/*` / `examples/*`, plus the standalone out-of-tree SDK exported to `${CMAKE_BINARY_DIR}/sdk/` (`modos_sdk` target: `sdk/include/kernel/public/*.h`, `sdk/include/common/*.h`, `sdk/include/modos_autoconf.h`, and `sdk/lib/libmodos_public_api.a`).
 
 Users can invent and plug in new source modules (`.c`, `.cpp`, `.rs`, `.s`) or pre-compiled binary drops (`.a` static archives, `.elf`/`.so` dynamic payloads) in any layer via unified `modos_define_*` / `modos_add_module()` helpers and declarative `.conf` files **without editing core CMake scripts**. Modules declare explicit `PROVIDES <CAP>` (shared/additive) or `PROVIDES_EXCLUSIVE <CAP>` (singleton, failing fast at configure time if two modules claim the same token, with zero hardcoded CMake singleton lists). `cmake/modos_config.cmake` emits `#define MOD_HAS_<CAP> 1|0` and `#define MOD_COUNT_<CAP> <N>` alongside `#define MOD_MODULE_<UPPER_NAME> 1` and `#define CONFIG_SYSCLK_HZ <Hz>ULL` in `${CMAKE_BINARY_DIR}/modos_inc/modos_autoconf.h`, and each contract header documents its governing capability token (`/* Capability: PROVIDES_EXCLUSIVE ... */`).
 
@@ -41,8 +41,9 @@ Users can invent and plug in new source modules (`.c`, `.cpp`, `.rs`, `.s`) or p
 - `layer0`: `common/`, `arch/`, `soc/` (`include/soc/soc.h`), `board/` (`include/board/board.h`) (+ active Layer 0 `arch`/`soc`/`board` dirs)
 - `layer1`: `common/`, `arch/`, `soc/`, `board/`, `hal/` (+ active Layer 0 `arch`/`soc`/`board` dirs)
 - `layer2`: `common/`, `hal/`, `kernel/internal/`, `kernel/public/` (physically blocks `arch/`, `soc/`, and `board/`)
-- `layer3`: `common/`, `hal/`, `kernel/public/` (physically blocks `arch/`, `soc/`, `board/`, and `kernel/internal/`—keeping `include/kernel/internal/` 100% private to Layer 2)
+- `layer3`: `common/`, `kernel/public/` ONLY (physically blocks `arch/`, `soc/`, `board/`, `hal/`, and `kernel/internal/`)
 - `layer4`: `common/`, `kernel/public/` ONLY (physically blocks `arch/`, `soc/`, `board/`, `hal/`, and `kernel/internal/`)
+- `${CMAKE_BINARY_DIR}/sdk/include`: standalone out-of-tree SDK export containing ONLY `common/*.h`, `kernel/public/*.h`, and `modos_autoconf.h` (plus `sdk/lib/libmodos_public_api.a`).
 
 ---
 
