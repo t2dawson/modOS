@@ -1,18 +1,23 @@
 /*
- * Layer 2 Kernel Device Registry.
+ * Capability: PROVIDES_EXCLUSIVE DEVICE
  *
- * Stores pointers to statically allocated k_device_t descriptors registered
- * by Layer 3 drivers during .mod_init. Avoids libc string helpers since modOS
- * builds with -ffreestanding -nostdlib.
+ * Layer 2 Kernel Device Registry (kernel/device/device.c).
+ *
+ * Layer boundary: Includes ONLY common/module.h, Layer 1 hal/hal_cpu.h, and
+ * Layer 2 kernel/public/device.h.
+ *
+ * Maintains an unlimited intrusive singly linked list of registered k_device_t
+ * nodes with zero fixed array caps and zero dynamic memory allocation. List
+ * mutations and traversals are serialized via hal_irq_save()/hal_irq_restore()
+ * so runtime/dynamic driver registration and unloading are IRQ- and preempt-safe.
  */
 #include <stddef.h>
 
-#include "kernel/internal/device.h"
+#include "common/module.h"
+#include "hal/hal_cpu.h"
+#include "kernel/public/device.h"
 
-#define K_MAX_DEVICES 16U
-
-static const k_device_t *s_devices[K_MAX_DEVICES];
-static size_t s_device_count = 0U;
+static k_device_t *s_dev_head = NULL;
 
 static int str_eq(const char *a, const char *b)
 {
@@ -26,36 +31,70 @@ static int str_eq(const char *a, const char *b)
 	return (*a == *b);
 }
 
-int k_dev_register(const k_device_t *dev)
-{
-	if (dev == NULL || dev->name == NULL || s_device_count >= K_MAX_DEVICES) {
-		return -1;
-	}
-
-	/* Reject duplicate names so lookup behavior remains deterministic. */
-	if (k_dev_find(dev->name) != NULL) {
-		return -1;
-	}
-
-	if (dev->init != NULL && dev->init() < 0) {
-		return -1;
-	}
-
-	s_devices[s_device_count++] = dev;
-	return 0;
-}
-
-const k_device_t *k_dev_find(const char *name)
+static const k_device_t *dev_find_impl(const char *name)
 {
 	if (name == NULL) {
 		return NULL;
 	}
 
-	for (size_t i = 0U; i < s_device_count; ++i) {
-		if (str_eq(s_devices[i]->name, name)) {
-			return s_devices[i];
+	hal_irq_state_t key = hal_irq_save();
+	for (k_device_t *cur = s_dev_head; cur != NULL; cur = cur->next) {
+		if (cur->name != NULL && str_eq(cur->name, name)) {
+			hal_irq_restore(key);
+			return cur;
 		}
 	}
+	hal_irq_restore(key);
 
 	return NULL;
 }
+
+static int dev_register_impl(k_device_t *dev)
+{
+	if (dev == NULL || dev->name == NULL || dev->ops == NULL) {
+		return -1;
+	}
+
+	hal_irq_state_t key = hal_irq_save();
+
+	/* Guard against duplicate node pointer or duplicate device name. */
+	for (k_device_t *cur = s_dev_head; cur != NULL; cur = cur->next) {
+		if (cur == dev ||
+		    (cur->name != NULL && str_eq(cur->name, dev->name))) {
+			hal_irq_restore(key);
+			return -1;
+		}
+	}
+
+	dev->next = s_dev_head;
+	s_dev_head = dev;
+	hal_irq_restore(key);
+	return 0;
+}
+
+static int dev_unregister_impl(k_device_t *dev)
+{
+	if (dev == NULL) {
+		return -1;
+	}
+
+	hal_irq_state_t key = hal_irq_save();
+	k_device_t **link = &s_dev_head;
+	while (*link != NULL) {
+		if (*link == dev) {
+			*link = dev->next;
+			dev->next = NULL;
+			hal_irq_restore(key);
+			return 0;
+		}
+		link = &(*link)->next;
+	}
+	hal_irq_restore(key);
+
+	return -1;
+}
+
+/* Zero-overhead contract symbol bindings (type-checked via __typeof__). */
+MOD_FUNC_IMPL(k_dev_find, dev_find_impl);
+MOD_FUNC_IMPL(k_dev_register, dev_register_impl);
+MOD_FUNC_IMPL(k_dev_unregister, dev_unregister_impl);

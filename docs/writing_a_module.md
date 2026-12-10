@@ -106,38 +106,43 @@ typedef struct sched_ops {
 ### C Driver Module (`STATIC` or `DYNAMIC`)
 
 ```c
-/* drivers/my_uart.c */
+/* drivers/my_uart_console.c */
 #include <stddef.h>
 #include "common/module.h"
-#include "hal/hal_uart.h"
-#include "kernel/internal/device.h"
+#include "kernel/public/bus.h"
+#include "kernel/public/device.h"
 
-static int my_uart_init(void) { hal_uart_init(); return 0; }
+static os_bus_t s_uart_bus = OS_BUS_INVALID;
 
-static int my_uart_write(void *priv, const void *buf, size_t len)
+static int my_console_write(void *priv, const void *buf, size_t len)
 {
     (void)priv;
-    if (buf == NULL) {
+    if (buf == NULL || s_uart_bus < 0) {
         return -1;
     }
-    const char *p = (const char *)buf;
-    for (size_t i = 0U; i < len; ++i) {
-        hal_uart_putc(p[i]);
-    }
-    return (int)len;
+    return os_bus_write(s_uart_bus, buf, len);
 }
 
-static const k_device_t my_uart_dev = {
-    .name  = "uart1",
-    .priv  = NULL,
-    .init  = my_uart_init,
-    .write = my_uart_write,
+static const k_device_ops_t my_console_ops = {
+    .write = my_console_write,
 };
 
-static void register_my_uart(void) { (void)k_dev_register(&my_uart_dev); }
+static k_device_t my_console_dev = {
+    .name = "console",
+    .priv = NULL,
+    .ops  = &my_console_ops,
+    .next = NULL,
+};
+
+static void register_my_console(void)
+{
+    if (os_bus_open("uart0", &s_uart_bus) == 0) {
+        (void)k_dev_register(&my_console_dev);
+    }
+}
 
 /* Emits .mod_init.2 in STATIC builds or .mod_meta in DYNAMIC builds. */
-MOD_INIT_DRIVER(register_my_uart);
+MOD_INIT_DRIVER(register_my_console);
 ```
 
 ### C++20 Application Module (`-fno-exceptions -fno-rtti` + `concept`)
@@ -194,11 +199,21 @@ extern "C" {
 }
 
 #[repr(C)]
+pub struct KDeviceOps {
+    pub open:  Option<extern "C" fn(*mut core::ffi::c_void) -> i32>,
+    pub close: Option<extern "C" fn(*mut core::ffi::c_void) -> i32>,
+    pub read:  Option<extern "C" fn(*mut core::ffi::c_void, *mut core::ffi::c_void, usize) -> i32>,
+    pub write: Option<extern "C" fn(*mut core::ffi::c_void, *const core::ffi::c_void, usize) -> i32>,
+    pub ioctl: Option<extern "C" fn(*mut core::ffi::c_void, u32, usize) -> i32>,
+    pub mmap:  Option<extern "C" fn(*mut core::ffi::c_void, usize, usize, *mut *mut core::ffi::c_void) -> i32>,
+}
+
+#[repr(C)]
 pub struct KDevice {
     pub name: *const c_char,
     pub priv_data: *mut core::ffi::c_void,
-    pub init: Option<extern "C" fn() -> i32>,
-    pub write: Option<extern "C" fn(*mut core::ffi::c_void, *const core::ffi::c_void, usize) -> i32>,
+    pub ops: *const KDeviceOps,
+    pub next: *mut KDevice,
 }
 
 #[export_name = "rust_sensor_init"]

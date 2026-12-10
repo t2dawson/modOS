@@ -1,0 +1,147 @@
+/*
+ * Capability: PROVIDES_EXCLUSIVE TIME
+ *
+ * Layer 2 Modular Timekeeping Subsystem (kernel/time/time.c).
+ *
+ * Layer boundary: Includes ONLY common/module.h, Layer 1 HAL (hal/hal_cpu.h),
+ * and Layer 2 time/config contracts (kernel_config.h, internal/time.h,
+ * public/time.h). ZERO arch/, soc/, or scheduler (`sched.h`) includes.
+ *
+ * Design highlights:
+ *   - Decoupled tick listeners (`MAX_TICK_LISTENERS = 4`): notifies registered
+ *     `k_tick_listener_t` callbacks on every tick without hardcoding `sched_tick()`.
+ *   - Computes ceiling tick conversion `((uint64_t)ms * CONFIG_SYS_TICK_HZ + 999ULL) / 1000ULL`
+ *     via its exact 32-bit-division algebraic identity (zero libgcc `__aeabi_uldivmod`
+ *     under `-nostdlib`), returning immediately when `ms == 0U`.
+ *   - Chunks sleeps > `MOD_MAX_SLEEP_TICKS` to preserve signed rollover comparisons.
+ */
+#include <stddef.h>
+#include <stdint.h>
+
+#include "common/module.h"
+#include "hal/hal_cpu.h"
+#include "kernel/internal/kernel_config.h"
+#include "kernel/internal/time.h"
+#include "kernel/public/time.h"
+
+#define MAX_TICK_LISTENERS 4U
+
+static volatile mod_tick_t system_ticks = 0U;
+static k_tick_listener_t s_listeners[MAX_TICK_LISTENERS];
+static size_t s_listener_count = 0U;
+static k_sleep_hook_t s_sleep_hook = NULL;
+
+static int time_register_listener(k_tick_listener_t cb)
+{
+	if (cb == NULL) {
+		return -1;
+	}
+
+	/* Serialize against SysTick_Handler (time_on_tick) and concurrent callers. */
+	hal_irq_state_t key = hal_irq_save();
+
+	/* Idempotent guard: ignore duplicate registration of the same callback. */
+	for (size_t i = 0U; i < s_listener_count; ++i) {
+		if (s_listeners[i] == cb) {
+			hal_irq_restore(key);
+			return 0;
+		}
+	}
+
+	if (s_listener_count >= MAX_TICK_LISTENERS) {
+		hal_irq_restore(key);
+		return -1;
+	}
+
+	s_listeners[s_listener_count++] = cb;
+	hal_irq_restore(key);
+	return 0;
+}
+
+static void time_register_sleep_hook(k_sleep_hook_t hook)
+{
+	hal_irq_state_t key = hal_irq_save();
+	s_sleep_hook = hook;
+	hal_irq_restore(key);
+}
+
+static mod_tick_t time_get_ticks(void)
+{
+#if defined(CONFIG_64BIT_TICKS) && CONFIG_64BIT_TICKS
+	/* Mask IRQs so 64-bit counter reads cannot tear on 32-bit CPUs. */
+	hal_irq_state_t key = hal_irq_save();
+	mod_tick_t now = system_ticks;
+	hal_irq_restore(key);
+	return now;
+#else
+	return system_ticks;
+#endif
+}
+
+static void time_on_tick(void)
+{
+	mod_tick_t now = system_ticks + (mod_tick_t)1U;
+	system_ticks = now;
+
+	for (size_t i = 0U; i < s_listener_count; ++i) {
+		s_listeners[i](now);
+	}
+}
+
+static void time_sleep_ms(uint32_t ms)
+{
+	if (ms == 0U) {
+		return;
+	}
+
+	/*
+	 * Exact libgcc-free decomposition of ceiling division:
+	 *   ((uint64_t)ms * CONFIG_SYS_TICK_HZ + 999ULL) / 1000ULL
+	 * Uses 32-bit hardware udiv + 64-bit umull only (zero __aeabi_uldivmod).
+	 */
+	const uint32_t hz = (uint32_t)CONFIG_SYS_TICK_HZ;
+	const uint32_t sec = ms / 1000U;
+	const uint32_t rem_ms = ms % 1000U;
+	const uint32_t rem_ticks =
+		(rem_ms * (hz / 1000U)) + (((rem_ms * (hz % 1000U)) + 999U) / 1000U);
+
+	uint64_t remaining = ((uint64_t)sec * (uint64_t)hz) + (uint64_t)rem_ticks;
+
+	/*
+	 * Chunk sleeps larger than MOD_MAX_SLEEP_TICKS so (now - target) stays
+	 * within the signed half-range required for rollover-safe comparisons.
+	 */
+	while (remaining > 0ULL) {
+		mod_tick_t chunk = (remaining > (uint64_t)MOD_MAX_SLEEP_TICKS)
+		                   ? (mod_tick_t)MOD_MAX_SLEEP_TICKS
+		                   : (mod_tick_t)remaining;
+		mod_tick_t target = time_get_ticks() + chunk;
+
+		if (s_sleep_hook != NULL) {
+			s_sleep_hook(target);
+		} else {
+			/* Single-threaded bare-metal mode: sleep in WFI between ticks. */
+			while ((mod_s_tick_t)(time_get_ticks() - target) < 0) {
+				hal_cpu_idle();
+			}
+		}
+
+		remaining -= (uint64_t)chunk;
+	}
+}
+
+/* Zero-overhead Layer 1/2 contract bindings (type-checked via __typeof__). */
+MOD_FUNC_IMPL(hal_on_tick, time_on_tick);
+#if !defined(MOD_HAS_HAL_CPU) || !MOD_HAS_HAL_CPU
+/*
+ * When hal/cpu is omitted (partial HAL / MOD_HAL=none), hal_cpu.c is not
+ * compiled; bind Layer 0's weak __arch_on_tick directly to time_on_tick so
+ * SysTick_Handler still drives system_ticks and registered tick listeners.
+ */
+extern void __arch_on_tick(void);
+MOD_FUNC_IMPL(__arch_on_tick, time_on_tick);
+#endif
+MOD_FUNC_IMPL(k_time_register_listener, time_register_listener);
+MOD_FUNC_IMPL(k_time_register_sleep_hook, time_register_sleep_hook);
+MOD_FUNC_IMPL(os_get_ticks, time_get_ticks);
+MOD_FUNC_IMPL(os_sleep_ms, time_sleep_ms);

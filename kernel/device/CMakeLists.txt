@@ -1,8 +1,10 @@
-# Layer 2 Kernel Module: Character Device Registry (device)
+# Layer 2 Exclusive Kernel Module: Device Registry (device)
 #
-# Stores registered Layer 3 k_device_t descriptors for k_dev_find() lookup.
+# Claims PROVIDES_EXCLUSIVE DEVICE so include/kernel/public/device.h switches
+# between compiled symbols (MOD_HAS_DEVICE == 1) and inline intrusive-list fallbacks.
 
 modos_define_kernel(
     NAME device
+    PROVIDES_EXCLUSIVE DEVICE
     SOURCES device.c
 )

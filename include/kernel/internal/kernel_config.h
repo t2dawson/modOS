@@ -4,16 +4,21 @@
 /*
  * Internal Kernel Configuration Defaults.
  *
- * Visibility: Layer 2 Kernel & Layer 3 Drivers (NEVER exposed to modos_app).
- * Every option can be overridden at configure time via CMake (-DCONFIG_*=...).
+ * Visibility: Layer 2 Kernel (NEVER exposed to modos_app).
+ * Standardized on CONFIG_SYS_TICK_HZ; every option can be overridden via
+ * .conf files or CMake CLI (-DCONFIG_*=...).
  */
 
-#ifndef CONFIG_TICK_HZ
-#define CONFIG_TICK_HZ 100
+#ifndef CONFIG_SYS_TICK_HZ
+#define CONFIG_SYS_TICK_HZ 100
 #endif
 
 #ifndef CONFIG_MAX_TASKS
 #define CONFIG_MAX_TASKS 8
+#endif
+
+#ifndef CONFIG_MAX_BUS_HANDLES
+#define CONFIG_MAX_BUS_HANDLES 16U
 #endif
 
 #ifndef CONFIG_TASK_STACK_SIZE

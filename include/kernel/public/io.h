@@ -1,38 +1,70 @@
 #ifndef KERNEL_PUBLIC_IO_H
 #define KERNEL_PUBLIC_IO_H
 
-#include "modos_autoconf.h"
-
 /*
+ * Capability: PROVIDES_EXCLUSIVE IO
+ *
  * Public Kernel API: Console & Character Output.
  *
- * Visibility: Layer 3 Drivers and Layer 4 User Applications (modos_app).
+ * Visibility: Layer 2 (kernel/), Layer 3 (drivers/), and Layer 4 (apps/).
  *
- * Module-gated removability (!defined(MOD_MODULE_IO)):
- *   - When kernel/io/io.c is active (MOD_MODULE_IO == 1), os_puts() is a normal
- *     extern symbol implemented by the Layer 2 io module.
- *   - When the io module is omitted (!defined(MOD_MODULE_IO) and
- *     CONFIG_USERSPACE == 0), expands to a static inline direct binding that
- *     routes to __modos_raw_console (if a driver registered via .mod_init) or
- *     falls back directly to hal_uart_puts().
+ * Capability-gated removability (MOD_HAS_IO):
+ *   - When `MOD_HAS_IO == 1` (`kernel/io` active), emits extern declarations
+ *     for `os_putc()`, `os_puts()`, and `os_write()` (which route to the
+ *     registered `"console"` device or fall back to early Layer 1 `hal_uart`).
+ *   - When `MOD_HAS_IO == 0` (e.g., `MOD_KERNEL=none`), provides self-contained
+ *     `static inline` wrappers dispatching directly through `k_dev_find("console")`
+ *     -> `dev->ops->write(...)` via `include/kernel/public/device.h` (falling
+ *     back to a safe no-op if unregistered).
  */
-
-#if !defined(MOD_MODULE_IO) && (!defined(CONFIG_USERSPACE) || !CONFIG_USERSPACE)
 
 #include <stddef.h>
 
-#include "_passthru/hal/hal_uart.h"
+#include "modos_autoconf.h"
 
-#ifndef MODOS_K_DEVICE_STRUCT_DEFINED
-#define MODOS_K_DEVICE_STRUCT_DEFINED
-typedef struct k_device {
-	const char *name;
-	int (*init)(void);
-	int (*write)(const void *buf, size_t len);
-} k_device_t;
+#if defined(MOD_HAS_IO) && MOD_HAS_IO
+
+#ifdef __cplusplus
+extern "C" {
 #endif
 
-__attribute__((weak)) const k_device_t *__modos_raw_console = NULL;
+void os_putc(char c);
+void os_puts(const char *s);
+int os_write(const void *buf, size_t len);
+
+#ifdef __cplusplus
+}
+#endif
+
+#else /* !MOD_HAS_IO: inline dispatch via k_dev_find("console"). */
+
+#include "kernel/public/device.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+static inline int os_write(const void *buf, size_t len)
+{
+	if (buf == NULL) {
+		return 0;
+	}
+
+	const k_device_t *dev = k_dev_find("console");
+	if (dev == NULL || dev->ops == NULL || dev->ops->write == NULL) {
+		return 0;
+	}
+
+	return dev->ops->write(dev->priv, buf, len);
+}
+
+static inline void os_putc(char c)
+{
+	const k_device_t *dev = k_dev_find("console");
+	if (dev != NULL && dev->ops != NULL && dev->ops->write != NULL) {
+		(void)dev->ops->write(dev->priv, &c, 1U);
+	}
+}
 
 static inline void os_puts(const char *s)
 {
@@ -40,22 +72,23 @@ static inline void os_puts(const char *s)
 		return;
 	}
 
-	if (__modos_raw_console != NULL && __modos_raw_console->write != NULL) {
-		size_t len = 0U;
-		while (s[len] != '\0') {
-			++len;
-		}
-		(void)__modos_raw_console->write(s, len);
+	const k_device_t *dev = k_dev_find("console");
+	if (dev == NULL || dev->ops == NULL || dev->ops->write == NULL) {
 		return;
 	}
 
-	hal_uart_puts(s);
+	size_t len = 0U;
+	while (s[len] != '\0') {
+		++len;
+	}
+
+	(void)dev->ops->write(dev->priv, s, len);
 }
 
-#else
+#ifdef __cplusplus
+}
+#endif
 
-void os_puts(const char *s);
-
-#endif /* !MOD_MODULE_IO */
+#endif /* MOD_HAS_IO */
 
 #endif /* KERNEL_PUBLIC_IO_H */

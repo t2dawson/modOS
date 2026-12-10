@@ -6,9 +6,11 @@
 #include "modos_autoconf.h"
 
 /*
+ * Capability: PROVIDES_EXCLUSIVE ALLOC
+ *
  * Internal Kernel Contract: Pluggable Page & Object Allocator.
  *
- * Visibility: Layer 2 Kernel-only (NEVER exposed to modos_app).
+ * Visibility: Layer 2 (`kernel/`) ONLY (NEVER exposed to Layer 3/4).
  *
  * Removability (MOD_ALLOC == "none"):
  *   - When an allocator module is active (MOD_HAS_ALLOC == 1), emits extern

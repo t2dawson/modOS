@@ -1,9 +1,10 @@
-# Layer 2 Kernel Module: Preemptive Round-Robin Scheduler (sched_rr)
+# Layer 2 Exclusive Kernel Module: Preemptive Round-Robin Scheduler (sched_rr)
 #
-# Implements include/kernel/internal/sched.h and include/kernel/public/task.h
-# using zero-overhead MOD_FUNC_IMPL symbol aliasing. Strictly STATIC.
+# Claims PROVIDES_EXCLUSIVE SCHED so configure-time guards and MOD_HAS_SCHED
+# enforce a single active top-level scheduler without module-name regexes.
 
 modos_define_kernel(
     NAME sched_rr
+    PROVIDES_EXCLUSIVE SCHED
     SOURCES sched_rr.c
 )

@@ -61,6 +61,10 @@
 #error "CONFIG_MAX_TASKS must be >= 2 (idle task plus at least one user task)"
 #endif
 
+#if defined(CONFIG_MAX_BUS_HANDLES) && (CONFIG_MAX_BUS_HANDLES < 1)
+#error "CONFIG_MAX_BUS_HANDLES must be >= 1"
+#endif
+
 /* ARMv7-M MPU regions require power-of-2 sizes and matching natural alignment. */
 #if (CONFIG_TASK_STACK_SIZE <= 0) || \
     ((CONFIG_TASK_STACK_SIZE & (CONFIG_TASK_STACK_SIZE - 1)) != 0)

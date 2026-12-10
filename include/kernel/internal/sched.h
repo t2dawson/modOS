@@ -9,9 +9,11 @@
 #include "kernel/public/time.h"
 
 /*
+ * Capability: PROVIDES_EXCLUSIVE SCHED
+ *
  * Internal Kernel Contract: Scheduler, TCB & Policy Ops Table.
  *
- * Visibility: Layer 2 Kernel-only (NEVER exposed to modos_app).
+ * Visibility: Layer 2 (`kernel/`) ONLY (NEVER exposed to Layer 3/4).
  *
  * ABI invariants:
  *   - `sp` MUST remain at offset 0 of `tcb_t` so assembly context-switch
@@ -22,6 +24,7 @@
 typedef enum {
 	TASK_UNUSED = 0,
 	TASK_READY,
+	TASK_SLEEPING,
 	TASK_BLOCKED
 } task_state_t;
 
@@ -30,7 +33,7 @@ typedef struct tcb {
 	uint8_t id;           /* Task slot index (0 = idle, 1..N = user tasks). */
 	mem_domain_t mem;     /* Architecture-neutral memory protection descriptor. */
 	task_state_t state;   /* Current lifecycle state. */
-	mod_tick_t wake_tick; /* Target tick for Stage 2 timed sleep. */
+	mod_tick_t wake_tick; /* Target tick for timer-driven sleep wakeup. */
 	uintptr_t sched_priv; /* Opaque per-task metadata for custom schedulers. */
 } tcb_t;
 
@@ -43,12 +46,17 @@ typedef struct sched_ops {
 	void (*init)(void);
 	int (*enqueue)(tcb_t *task);
 	tcb_t *(*pick_next)(void);
-	void (*on_tick)(tcb_t *current);
+	void (*on_tick)(mod_tick_t now);
+	void (*sleep_until)(mod_tick_t wake_tick);
+	void (*yield)(void);
 } sched_ops_t;
 
 void sched_init(void);
 int sched_create_task(hal_task_entry_t entry);
-void sched_tick(void);
+void sched_tick(mod_tick_t now);
+void sched_sleep_until(mod_tick_t wake_tick);
+void sched_yield(void);
+tcb_t *sched_pick_next(void);
 __attribute__((noreturn)) void sched_start(uint32_t tick_hz);
 
 #endif /* KERNEL_INTERNAL_SCHED_H */

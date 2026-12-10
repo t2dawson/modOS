@@ -24,14 +24,6 @@
 #include "common/module.h"
 #include "soc/soc.h"
 
-/*
- * Single zero-initialized .bss pointer array reserved for opaque inline device
- * slots when Layer 2 device/io modules are omitted (MOD_HAS_DEVICE == 0).
- * Defined here in Layer 0 runtime with void * elements so Layer 0 remains 100%
- * free of kernel/ or driver struct definitions.
- */
-void *__modos_inline_devs[4] = { NULL, NULL, NULL, NULL };
-
 /* Default weak no-op Layer 0 silicon/board hooks for header-only SoC/board BSPs. */
 __attribute__((weak)) void __soc_clock_init(void)
 {
@@ -65,7 +57,7 @@ __attribute__((noreturn)) void arch_runtime_init(const boot_args_t *args)
 		*destination = *source++;
 	}
 
-	/* Zero-initialize .bss and COMMON globals in SRAM (including __modos_inline_devs). */
+	/* Zero-initialize .bss and COMMON globals in SRAM. */
 	for (destination = &_sbss; destination < &_ebss; ++destination) {
 		*destination = 0U;
 	}

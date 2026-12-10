@@ -23,7 +23,7 @@ include("${CMAKE_SOURCE_DIR}/cmake/modos_module.cmake")
 set(_MODOS_CORE_CAPS
     ARCH SOC BOARD RUNTIME
     HAL_CPU HAL_TIMER HAL_MEM HAL_BUS HAL_UART
-    TIME SCHED DEVICE IO ALLOC MM
+    BOOT BUS HW TIME SCHED DEVICE IO ALLOC MM
 )
 
 # -----------------------------------------------------------------------------
@@ -239,6 +239,7 @@ macro(modos_load_config)
     modos_set_default(CONFIG_ENABLE_MMU OFF)
     modos_set_default(CONFIG_SYS_TICK_HZ 100)
     modos_set_default(CONFIG_MAX_TASKS 8)
+    modos_set_default(CONFIG_MAX_BUS_HANDLES 16)
     modos_set_default(CONFIG_TASK_STACK_SIZE 1024)
     modos_set_default(CONFIG_IDLE_STACK_SIZE 256)
     modos_set_default(CONFIG_UART_IRQ_SAFE ON)
@@ -514,6 +515,10 @@ function(modos_validate_config)
     if(CONFIG_MAX_TASKS LESS 2)
         message(FATAL_ERROR
             "Invalid configuration: CONFIG_MAX_TASKS must be >= 2 (got ${CONFIG_MAX_TASKS}).")
+    endif()
+    if(CONFIG_MAX_BUS_HANDLES LESS 1)
+        message(FATAL_ERROR
+            "Invalid configuration: CONFIG_MAX_BUS_HANDLES must be >= 1 (got ${CONFIG_MAX_BUS_HANDLES}).")
     endif()
     math(EXPR _stack_pow2_check "${CONFIG_TASK_STACK_SIZE} & (${CONFIG_TASK_STACK_SIZE} - 1)")
     if(CONFIG_TASK_STACK_SIZE LESS_EQUAL 0 OR NOT _stack_pow2_check EQUAL 0)

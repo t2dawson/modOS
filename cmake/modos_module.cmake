@@ -33,7 +33,7 @@ include_guard(GLOBAL)
 #   layer0: common, arch, soc, board (+ active arch/soc/board dirs)
 #   layer1: common, arch, soc, board, hal (+ active arch/soc/board dirs)
 #   layer2: common, hal, kernel/internal, kernel/public (NO arch/, soc/, board/)
-#   layer3: common, hal, kernel/internal, kernel/public (NO arch/, soc/, board/)
+#   layer3: common, hal, kernel/public (NO arch/, soc/, board/, kernel/internal/)
 #   layer4: common, kernel/public ONLY (NO arch/, soc/, board/, hal/, kernel/internal/)
 # -----------------------------------------------------------------------------
 function(modos_init_layer_staging)
@@ -83,12 +83,10 @@ function(modos_init_layer_staging)
     file(CREATE_LINK "${CMAKE_SOURCE_DIR}/include/kernel/public"
         "${_inc_root}/layer2/kernel/public" SYMBOLIC)
 
-    # Layer 3: common/*.h + hal/*.h + kernel/internal/*.h + kernel/public/*.h
+    # Layer 3: common/*.h + hal/*.h + kernel/public/*.h (kernel/internal/ stays strictly Layer 2!)
     file(MAKE_DIRECTORY "${_inc_root}/layer3/kernel")
     file(CREATE_LINK "${CMAKE_SOURCE_DIR}/include/hal"
         "${_inc_root}/layer3/hal" SYMBOLIC)
-    file(CREATE_LINK "${CMAKE_SOURCE_DIR}/include/kernel/internal"
-        "${_inc_root}/layer3/kernel/internal" SYMBOLIC)
     file(CREATE_LINK "${CMAKE_SOURCE_DIR}/include/kernel/public"
         "${_inc_root}/layer3/kernel/public" SYMBOLIC)
 

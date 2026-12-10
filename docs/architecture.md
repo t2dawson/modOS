@@ -13,10 +13,10 @@ Layer 4: Application (apps/*, examples/*, user services)        [modos_app]
    |  #include "kernel/public/*.h" ONLY (direct call or SVC/ecall)
    v
 Layer 3: Device Drivers (drivers/*)                             [modos_drivers]
-   |  #include "kernel/internal/{device,module}.h", "hal/*.h"
+   |  #include "kernel/public/{device,bus,hw,io,time}.h", "hal/*.h"
    v
-Layer 2: Kernel Core (kernel/: boot_rtos, sched_*, mm_*, vfs, hv)[modos_kernel]
-   |  #include "hal/*.h", "kernel/internal/*.h"
+Layer 2: Kernel Core (kernel/: boot_*, bus, time, sched_*, ...) [modos_kernel]
+   |  #include "hal/*.h", "kernel/internal/*.h", "kernel/public/*.h"
    v
 Layer 1: Hardware Abstraction (hal/cpu, hal/uart, or inline)    [modos_hal]
    |  #include "hal/*.h" + Layer 0 arch/soc/board headers
@@ -29,7 +29,7 @@ Each layer supports multiple independent modules rather than monolithic per-laye
 - **Layer 1 (HAL):**
   - *Exclusive core system HALs:* `hal/cpu` (`PROVIDES_EXCLUSIVE HAL_CPU`), `hal/mem` (`PROVIDES_EXCLUSIVE HAL_MEM`), and portable `hal/timer` (`PROVIDES_EXCLUSIVE HAL_TIMER` via `include/hal/hal_timer.h`).
   - *Multi-instance peripheral bus HALs:* `hal/uart` (`PROVIDES HAL_UART HAL_BUS`), plus future `hal/i2c`, `hal/spi`, `hal/can`, `hal/usb_cdc` (`PROVIDES HAL_I2C/HAL_SPI/... HAL_BUS`), all exposing one uniform `hal_bus_ops_t` interface (`include/hal/hal_bus.h`, registered during `MOD_INIT_EARLY` via `hal_bus_register()` and queried via `hal_bus_find()`) so Layer 2's generic bus router and Layer 3 drivers bind to `"uart0"`, `"i2c1"`, `"spi0"`, etc. without per-peripheral kernel wrappers.
-- **Layer 2:** `kernel/boot_rtos`, `kernel/boot_baremetal`, `kernel/time`, `kernel/sched_rr`, `kernel/sched_composite`, `kernel/device`, `kernel/io`, `kernel/mm_sv39`, `kernel/vfs`, `kernel/hv`, `kernel/alloc`
+- **Layer 2 (Kernel):** `kernel/boot_rtos` / `kernel/boot_baremetal` (`PROVIDES_EXCLUSIVE BOOT`), `kernel/bus` (`PROVIDES_EXCLUSIVE BUS`, routing `os_bus_*` handles to Layer 1 `hal_bus_dev_t`), `kernel/time` (`PROVIDES_EXCLUSIVE TIME`, notifying decoupled `k_time_register_listener()` callbacks), `kernel/sched_rr` (`PROVIDES_EXCLUSIVE SCHED`), `kernel/device` (`PROVIDES_EXCLUSIVE DEVICE`), `kernel/io` (`PROVIDES_EXCLUSIVE IO`, with early `hal_uart` fallback), plus future `kernel/hw` (`os_mmio_t`), `kernel/mm_sv39`, `kernel/vfs`, `kernel/hv`, `kernel/alloc`
 - **Layer 3:** `drivers/*` (e.g., `drivers/uart_lm3s`)
 - **Layer 4:** `apps/*` / `examples/*`
 
@@ -41,7 +41,7 @@ Users can invent and plug in new source modules (`.c`, `.cpp`, `.rs`, `.s`) or p
 - `layer0`: `common/`, `arch/`, `soc/` (`include/soc/soc.h`), `board/` (`include/board/board.h`) (+ active Layer 0 `arch`/`soc`/`board` dirs)
 - `layer1`: `common/`, `arch/`, `soc/`, `board/`, `hal/` (+ active Layer 0 `arch`/`soc`/`board` dirs)
 - `layer2`: `common/`, `hal/`, `kernel/internal/`, `kernel/public/` (physically blocks `arch/`, `soc/`, and `board/`)
-- `layer3`: `common/`, `hal/`, `kernel/internal/`, `kernel/public/` (physically blocks `arch/`, `soc/`, and `board/`)
+- `layer3`: `common/`, `hal/`, `kernel/public/` (physically blocks `arch/`, `soc/`, `board/`, and `kernel/internal/`—keeping `include/kernel/internal/` 100% private to Layer 2)
 - `layer4`: `common/`, `kernel/public/` ONLY (physically blocks `arch/`, `soc/`, `board/`, `hal/`, and `kernel/internal/`)
 
 ---
@@ -53,7 +53,7 @@ In `modOS`, **"Everything is a module"** means only the canonical `include/` C i
 1. **`arch/` (`PROVIDES_EXCLUSIVE ARCH`):** Provides target ISA compiler/linker flags (`CPU_FLAGS`), vector/reset entry (`startup.c`), weak arch-to-kernel hooks (`include/arch/irq.h`), and conditional `context.s`.
 2. **`soc/` (`PROVIDES_EXCLUSIVE SOC`):** Provides chip MMIO register maps, stateless peripheral primitives, and optional early chip init (`void __soc_init(void);` in `include/soc/soc.h`).
 3. **`boards/` (`PROVIDES_EXCLUSIVE BOARD`):** Defines physical Flash/RAM regions (`linker.ld`), board defaults (`board.cmake`), and validated timing constants (`board_config.h` + `include/board/board.h`, exporting `#define CONFIG_SYSCLK_HZ <Hz>ULL`).
-4. **`runtime/` (`PROVIDES_EXCLUSIVE RUNTIME`):** Top-level language-agnostic runtime (`runtime/runtime.c`) that copies `.data` (`_sidata` -> `_sdata.._edata`), zeroes `.bss` (`_sbss.._ebss`, including the opaque `void *__modos_inline_devs[4]` inline-device slot table), invokes optional `__soc_early_init()` / `__board_early_init()`, runs `.mod_init.1`..`.4`, and hands off `boot_args_t` to weak `os_boot_entry(args)` (or weak `main()` directly when `MOD_KERNEL=none`). All canonical linker symbols live in `include/arch/runtime.h`.
+4. **`runtime/` (`PROVIDES_EXCLUSIVE RUNTIME`):** Top-level language-agnostic runtime (`runtime/runtime.c`) that copies `.data` (`_sidata` -> `_sdata.._edata`), zeroes `.bss` (`_sbss.._ebss`), invokes optional `__soc_early_init()` / `__board_early_init()`, runs `.mod_init.1`..`.4`, and hands off `boot_args_t` to weak `os_boot_entry(args)` (or weak `main()` directly when `MOD_KERNEL=none`)—with zero knowledge of Layer 1 HAL buses or Layer 2/3 kernel devices. All canonical linker symbols live in `include/arch/runtime.h`.
    - *Why `runtime/` stays separate from `Reset_Handler`:* Decoupling `runtime/` from the hardware reset vector allows future **non-XIP RAM-loaded targets** (where a bootloader or ELF loader loads the image directly into RAM before jumping to `runtime`) to reuse the exact same runtime setup. `runtime/` itself may be written in Assembly, C, C++20, or `#![no_std]` Rust.
 
 ### Combinatorial Matrix of Removable Modules
@@ -76,7 +76,8 @@ Every implementation module above the irreducible boot chain is independently sw
 
 When a module or sub-module is disabled (`MOD_HAL=none`, `hal/uart` omitted, `MOD_KERNEL=none`, `MOD_MM=none`, or `MOD_ALLOC=none`), the canonical `include/` header switches to `static inline` pass-throughs:
 - **1-to-1 and multi-call HAL forwarding:** With `hal/uart` omitted or `MOD_HAL=none`, `include/hal/hal_uart.h` forwards `hal_uart_putc(c)` directly to `__soc_uart_putc(c)` and implements `hal_uart_puts(s)` inline (including `\n` -> `\r\n` normalization) without building `libmodos_hal.a`.
-- **Kernel-less direct bindings (`MOD_KERNEL=none`):** `include/kernel/internal/device.h` and `include/kernel/public/io.h` resolve directly to inline/static dispatch so `arch + soc + board + drivers + app` compiles with zero kernel or HAL libraries.
+- **Kernel-less direct bindings (`MOD_KERNEL=none`):** `include/kernel/public/device.h` uses an intrusive singly linked list (`struct k_device *next` + weak `__modos_inline_dev_head`) and `include/kernel/public/io.h` dispatches inline via `k_dev_find("console")` -> `dev->ops->write(...)` so `Layer 0 + drivers + app` compiles with zero kernel or HAL libraries and zero device symbols in `runtime.c`.
+- **Generic Bus Routing & Capability-Checked MMIO (`bus.h` & `hw.h`):** `include/kernel/public/bus.h` (`kernel/bus/`) caches `hal_bus_dev_t *` pointers behind `os_bus_t` handles for O(1) runtime I/O, while `include/kernel/public/hw.h` (`os_mmio_t`) strictly separates `os_hw_open_mmio()` + bounds-checked `os_mmio_read32()`/`os_mmio_write32()` from explicit opt-in `os_hw_mmap_mmio()`.
 
 ---
 

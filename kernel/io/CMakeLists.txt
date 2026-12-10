@@ -1,9 +1,10 @@
-# Layer 2 Kernel Module: Public Console Output Service (io)
+# Layer 2 Exclusive Kernel Module: Public Console Output Service (io)
 #
-# Implements include/kernel/public/io.h (os_puts), routing to registered "uart0"
-# or falling back to Layer 1 hal_uart_puts() when no driver is present.
+# Claims PROVIDES_EXCLUSIVE IO so include/kernel/public/io.h switches cleanly
+# via MOD_HAS_IO.
 
 modos_define_kernel(
     NAME io
+    PROVIDES_EXCLUSIVE IO
     SOURCES io.c
 )
