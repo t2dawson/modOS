@@ -6,20 +6,25 @@
 # Configuration Precedence (highest to lowest):
 #   1. CLI -D overrides passed to cmake (snapshotted before loading .conf)
 #   2. Top-level master .conf (-DMOD_CONFIG=...) and modos_include() fragments
-#   3. Optional module default.conf files via modos_set_default()
+#   3. Board defaults (board.cmake) & optional module default.conf files
 #   4. Safe opt-in global defaults (MOD_KERNEL="none", features OFF)
 #
-# Two-Phase Module Processing:
-#   Phase 1 (modos_load_config): parses .conf files and queues modules via
-#           modos_add_module() so MOD_KERNEL, CPU_FLAGS, and CONFIG_* settle
-#           regardless of board/profile include order.
-#   Phase 2 (modos_finalize_config): materializes queued modules, enforces
-#           dependency/capability/privilege guards, and emits
-#           ${CMAKE_BINARY_DIR}/modos_inc/modos_autoconf.h.
+# Capability-Based Architecture (PROVIDES & PROVIDES_EXCLUSIVE):
+#   Modules declare explicit capability tokens rather than relying on filename
+#   regexes or hardcoded singleton lists. modos_emit_autoconf_header() emits
+#   `#define MOD_HAS_<CAP> 1|0` and `#define MOD_COUNT_<CAP> <N>` for every
+#   core and declared capability, plus `#define CONFIG_SYSCLK_HZ <Hz>ULL`.
 # =============================================================================
 
 include_guard(GLOBAL)
 include("${CMAKE_SOURCE_DIR}/cmake/modos_module.cmake")
+
+# Core capabilities always emitted (1/0 + count) in modos_autoconf.h.
+set(_MODOS_CORE_CAPS
+    ARCH SOC BOARD RUNTIME
+    HAL_CPU HAL_UART HAL_MEM
+    TIME SCHED DEVICE IO ALLOC MM
+)
 
 # -----------------------------------------------------------------------------
 # modos_set_default(<var> <val>)
@@ -55,8 +60,8 @@ macro(modos_include _rel_path)
 endmacro()
 
 # Internal argument parser for modos_add_module (keeps macro namespace clean).
-function(_modos_parse_add_module_args out_path out_layer out_mode out_is_dir)
-    cmake_parse_arguments(ADD "STATIC;DYNAMIC" "LAYER" "" ${ARGN})
+function(_modos_parse_add_module_args out_path out_layer out_mode out_is_dir out_provides out_provides_excl)
+    cmake_parse_arguments(ADD "STATIC;DYNAMIC" "LAYER" "PROVIDES;PROVIDES_EXCLUSIVE" ${ARGN})
 
     list(LENGTH ADD_UNPARSED_ARGUMENTS _nargs)
     if(NOT _nargs EQUAL 1)
@@ -67,10 +72,6 @@ function(_modos_parse_add_module_args out_path out_layer out_mode out_is_dir)
 
     if(ADD_STATIC AND ADD_DYNAMIC)
         message(FATAL_ERROR "modos_add_module(${_raw_path}): cannot specify both STATIC and DYNAMIC.")
-    elseif(ADD_DYNAMIC)
-        set(_mode "DYNAMIC")
-    else()
-        set(_mode "STATIC")
     endif()
 
     if(IS_ABSOLUTE "${_raw_path}")
@@ -85,92 +86,128 @@ function(_modos_parse_add_module_args out_path out_layer out_mode out_is_dir)
 
     if(IS_DIRECTORY "${_resolved}")
         set(_is_dir TRUE)
+        if(ADD_DYNAMIC)
+            set(_mode "DYNAMIC")
+        else()
+            set(_mode "STATIC")
+        endif()
         if(NOT DEFINED ADD_LAYER)
             set(ADD_LAYER "")
         endif()
     else()
         set(_is_dir FALSE)
+        get_filename_component(_ext "${_resolved}" LAST_EXT)
+        string(TOLOWER "${_ext}" _ext_lower)
+
+        # Pre-compiled .elf/.so drops default to DYNAMIC; .a drops and sources default to STATIC.
+        if(_ext_lower STREQUAL ".elf" OR _ext_lower STREQUAL ".so")
+            if(ADD_STATIC)
+                message(FATAL_ERROR
+                    "modos_add_module(${_raw_path}): pre-compiled '${_ext_lower}' binaries are dynamic and cannot be added as STATIC.")
+            endif()
+            set(_mode "DYNAMIC")
+        elseif(_ext_lower STREQUAL ".a")
+            if(ADD_DYNAMIC)
+                message(FATAL_ERROR
+                    "modos_add_module(${_raw_path}): pre-compiled '.a' archives are static and cannot be added as DYNAMIC.")
+            endif()
+            set(_mode "STATIC")
+        elseif(ADD_DYNAMIC)
+            set(_mode "DYNAMIC")
+        else()
+            set(_mode "STATIC")
+        endif()
+
         if(NOT DEFINED ADD_LAYER OR NOT ADD_LAYER MATCHES "^[0-4]$")
             message(FATAL_ERROR
-                "modos_add_module(${_raw_path}): single-file modules require LAYER <0..4>.")
+                "modos_add_module(${_raw_path}): single-file and pre-compiled binary modules require LAYER <0..4>.")
         endif()
     endif()
 
+    string(JOIN "," _prov_csv ${ADD_PROVIDES})
+    string(JOIN "," _prov_excl_csv ${ADD_PROVIDES_EXCLUSIVE})
     set(${out_path} "${_resolved}" PARENT_SCOPE)
     set(${out_layer} "${ADD_LAYER}" PARENT_SCOPE)
     set(${out_mode} "${_mode}" PARENT_SCOPE)
     set(${out_is_dir} "${_is_dir}" PARENT_SCOPE)
+    set(${out_provides} "${_prov_csv}" PARENT_SCOPE)
+    set(${out_provides_excl} "${_prov_excl_csv}" PARENT_SCOPE)
 endfunction()
 
 # -----------------------------------------------------------------------------
-# modos_add_module(<path> [LAYER <0..4>] [STATIC|DYNAMIC])
+# modos_add_module(
+#     <path>
+#     [LAYER <0..4>]
+#     [STATIC|DYNAMIC]
+#     [PROVIDES <caps...>]
+#     [PROVIDES_EXCLUSIVE <caps...>]
+# )
 #
-# Append-only module registration. Supports both multi-file directories (with
-# CMakeLists.txt + optional default.conf) and single source files (.c/.cpp/.rs/.s).
-# Loads optional <dir>/default.conf immediately (at default precedence) and
-# queues target creation for Phase 2 so all .conf / CLI overrides settle first.
+# Append-only module registration. Accepts:
+#   - Multi-file directories (with CMakeLists.txt + optional default.conf)
+#   - Single source files (.c, .cpp, .rs, .s/.S)
+#   - Pre-compiled static archives (.a -> IMPORTED STATIC with --whole-archive)
+#   - Pre-compiled dynamic binaries (.elf / .so -> build/rootfs/{modules,bin}/)
 # -----------------------------------------------------------------------------
 macro(modos_add_module)
-    _modos_parse_add_module_args(_mam_path _mam_layer _mam_mode _mam_is_dir ${ARGN})
+    _modos_parse_add_module_args(_mam_path _mam_layer _mam_mode _mam_is_dir _mam_prov _mam_prov_excl ${ARGN})
 
     if(_mam_is_dir AND EXISTS "${_mam_path}/default.conf")
         include("${_mam_path}/default.conf")
     endif()
 
-    # Encode pending module entry as "path|layer|mode|is_dir" in a global list.
+    # Encode pending module entry with trailing |END sentinel so empty fields preserve indices.
     set_property(GLOBAL APPEND PROPERTY _MODOS_PENDING_MODULES
-        "${_mam_path}|${_mam_layer}|${_mam_mode}|${_mam_is_dir}"
+        "${_mam_path}|${_mam_layer}|${_mam_mode}|${_mam_is_dir}|${_mam_prov}|${_mam_prov_excl}|END"
     )
 
     unset(_mam_path)
     unset(_mam_layer)
     unset(_mam_mode)
     unset(_mam_is_dir)
+    unset(_mam_prov)
+    unset(_mam_prov_excl)
 endmacro()
 
-# Convenience .conf category helpers (avoid raw LAYER <N> STATIC arguments).
+# Convenience .conf category helpers (forward optional PROVIDES / PROVIDES_EXCLUSIVE).
 macro(modos_add_arch _path)
-    modos_add_module("${_path}" LAYER 0 STATIC)
+    modos_add_module("${_path}" LAYER 0 STATIC ${ARGN})
 endmacro()
 
 macro(modos_add_soc _path)
-    modos_add_module("${_path}" LAYER 0 STATIC)
+    modos_add_module("${_path}" LAYER 0 STATIC ${ARGN})
 endmacro()
 
 macro(modos_add_board _path)
-    modos_add_module("${_path}" LAYER 0 STATIC)
+    modos_add_module("${_path}" LAYER 0 STATIC ${ARGN})
 endmacro()
 
 macro(modos_add_runtime _path)
-    modos_add_module("${_path}" LAYER 0 STATIC)
+    modos_add_module("${_path}" LAYER 0 STATIC ${ARGN})
 endmacro()
 
 macro(modos_add_hal _path)
-    modos_add_module("${_path}" LAYER 1 STATIC)
+    modos_add_module("${_path}" LAYER 1 STATIC ${ARGN})
 endmacro()
 
 macro(modos_add_kernel _path)
-    if("${ARGN}" STREQUAL "")
-        modos_add_module("${_path}" LAYER 2 STATIC)
-    else()
-        modos_add_module("${_path}" LAYER 2 ${ARGN})
-    endif()
+    modos_add_module("${_path}" LAYER 2 ${ARGN})
 endmacro()
 
 macro(modos_add_static_driver _path)
-    modos_add_module("${_path}" LAYER 3 STATIC)
+    modos_add_module("${_path}" LAYER 3 STATIC ${ARGN})
 endmacro()
 
 macro(modos_add_dynamic_driver _path)
-    modos_add_module("${_path}" LAYER 3 DYNAMIC)
+    modos_add_module("${_path}" LAYER 3 DYNAMIC ${ARGN})
 endmacro()
 
 macro(modos_add_static_app _path)
-    modos_add_module("${_path}" LAYER 4 STATIC)
+    modos_add_module("${_path}" LAYER 4 STATIC ${ARGN})
 endmacro()
 
 macro(modos_add_dynamic_app _path)
-    modos_add_module("${_path}" LAYER 4 DYNAMIC)
+    modos_add_module("${_path}" LAYER 4 DYNAMIC ${ARGN})
 endmacro()
 
 # -----------------------------------------------------------------------------
@@ -192,7 +229,7 @@ macro(modos_load_config)
     endforeach()
     unset(_modos_cache_vars)
 
-    # 2. Safe opt-in defaults (disabled until explicitly enabled by .conf or CLI).
+    # 2. Safe opt-in defaults (standardized exclusively on CONFIG_SYS_TICK_HZ).
     modos_set_default(MOD_KERNEL "none")
     modos_set_default(CONFIG_ENABLE_LOADER OFF)
     modos_set_default(CONFIG_TICKLESS_IDLE OFF)
@@ -200,7 +237,7 @@ macro(modos_load_config)
     modos_set_default(CONFIG_64BIT_TICKS OFF)
     modos_set_default(CONFIG_ENABLE_MPU OFF)
     modos_set_default(CONFIG_ENABLE_MMU OFF)
-    modos_set_default(CONFIG_TICK_HZ 100)
+    modos_set_default(CONFIG_SYS_TICK_HZ 100)
     modos_set_default(CONFIG_MAX_TASKS 8)
     modos_set_default(CONFIG_TASK_STACK_SIZE 1024)
     modos_set_default(CONFIG_IDLE_STACK_SIZE 256)
@@ -233,6 +270,19 @@ macro(modos_load_config)
 endmacro()
 
 # -----------------------------------------------------------------------------
+# Helper: check whether a declared capability exists in MODOS_PROVIDED_CAPS.
+# -----------------------------------------------------------------------------
+function(_modos_has_cap cap_name out_var)
+    get_property(_caps GLOBAL PROPERTY MODOS_PROVIDED_CAPS)
+    list(FIND _caps "${cap_name}" _idx)
+    if(_idx EQUAL -1)
+        set(${out_var} FALSE PARENT_SCOPE)
+    else()
+        set(${out_var} TRUE PARENT_SCOPE)
+    endif()
+endfunction()
+
+# -----------------------------------------------------------------------------
 # Format a CMake value as a clean C preprocessor #define value for autoconf.
 # -----------------------------------------------------------------------------
 function(_modos_format_c_value raw_val out_val)
@@ -251,14 +301,36 @@ endfunction()
 # -----------------------------------------------------------------------------
 # Emit ${CMAKE_BINARY_DIR}/modos_inc/modos_autoconf.h
 #
-# Writes #define macros for all CONFIG_*, ARCH_HAS_*, SOC_HAS_*, and active
-# MOD_MODULE_* symbols. Uses configure_file(... COPYONLY) via a staging file
-# so timestamps stay unchanged when identical configurations re-run.
+# Writes #define macros for:
+#   - MOD_HAS_<CAP> (1|0) and MOD_COUNT_<CAP> (<N>) for all PROVIDES /
+#     PROVIDES_EXCLUSIVE tokens and core capabilities
+#   - MOD_MODULE_<NAME> for active modules
+#   - ARCH_HAS_* and SOC_HAS_* hardware flags
+#   - CONFIG_SYSCLK_HZ (${CONFIG_SYSCLK_HZ}ULL) and all CONFIG_* parameters
 # -----------------------------------------------------------------------------
 function(modos_emit_autoconf_header)
     set(_inc_root "${CMAKE_BINARY_DIR}/modos_inc")
     set(_out_file "${_inc_root}/modos_autoconf.h")
     set(_tmp_file "${_inc_root}/modos_autoconf.h.tmp")
+
+    # Populate CONFIG_SYSCLK_HZ from board.cmake / board_config.h if not set by .conf/CLI.
+    if(NOT DEFINED CONFIG_SYSCLK_HZ OR "${CONFIG_SYSCLK_HZ}" STREQUAL "")
+        get_property(_board_clk GLOBAL PROPERTY MODOS_BOARD_SYSCLK_HZ)
+        if(_board_clk)
+            set(CONFIG_SYSCLK_HZ "${_board_clk}")
+        endif()
+    endif()
+
+    if(NOT DEFINED CONFIG_SYSCLK_HZ OR "${CONFIG_SYSCLK_HZ}" STREQUAL "")
+        message(FATAL_ERROR
+            "Active board configuration must define CONFIG_SYSCLK_HZ (via board .conf or board.cmake).")
+    endif()
+
+    string(REGEX REPLACE "[uUlL]+$" "" _sysclk_digits "${CONFIG_SYSCLK_HZ}")
+    if(NOT _sysclk_digits MATCHES "^[0-9]+$" OR _sysclk_digits LESS_EQUAL 0)
+        message(FATAL_ERROR
+            "Invalid CONFIG_SYSCLK_HZ='${CONFIG_SYSCLK_HZ}': expected a positive integer frequency in Hz.")
+    endif()
 
     get_cmake_property(_all_vars VARIABLES)
     set(_config_vars "")
@@ -266,7 +338,7 @@ function(modos_emit_autoconf_header)
     set(_soc_cap_vars "")
 
     foreach(_v IN LISTS _all_vars)
-        if(_v MATCHES "^CONFIG_[A-Z0-9_]+$")
+        if(_v MATCHES "^CONFIG_[A-Z0-9_]+$" AND NOT _v STREQUAL "CONFIG_SYSCLK_HZ")
             list(APPEND _config_vars "${_v}")
         elseif(_v MATCHES "^ARCH_HAS_[A-Z0-9_]+$")
             list(APPEND _arch_cap_vars "${_v}")
@@ -288,6 +360,17 @@ function(modos_emit_autoconf_header)
         list(SORT _active_mods)
     endif()
 
+    get_property(_provided_caps GLOBAL PROPERTY MODOS_PROVIDED_CAPS)
+    if(_provided_caps)
+        list(REMOVE_DUPLICATES _provided_caps)
+        list(SORT _provided_caps)
+    endif()
+
+    # Build combined sorted capability set (core caps + any custom PROVIDES/PROVIDES_EXCLUSIVE caps).
+    set(_all_caps ${_MODOS_CORE_CAPS} ${_provided_caps})
+    list(REMOVE_DUPLICATES _all_caps)
+    list(SORT _all_caps)
+
     set(_hdr "/*\n")
     string(APPEND _hdr " * Auto-generated by modOS CMake configuration engine (cmake/modos_config.cmake).\n")
     string(APPEND _hdr " * DO NOT EDIT MANUALLY — regenerate via cmake -DMOD_CONFIG=...\n")
@@ -295,21 +378,37 @@ function(modos_emit_autoconf_header)
     string(APPEND _hdr "#ifndef MODOS_AUTOCONF_H\n")
     string(APPEND _hdr "#define MODOS_AUTOCONF_H\n\n")
 
-    # Kernel execution tier marker
+    # Execution tier marker
     string(TOUPPER "${MOD_KERNEL}" _kern_upper)
     string(APPEND _hdr "/* Execution Tier (MOD_KERNEL=${MOD_KERNEL}) */\n")
     string(APPEND _hdr "#define MOD_KERNEL_${_kern_upper} 1\n\n")
 
-    # Active modules
-    set(_has_alloc 0)
+    # Declared module capabilities (PROVIDES / PROVIDES_EXCLUSIVE -> MOD_HAS_* & MOD_COUNT_*)
+    string(APPEND _hdr "/* Module Capabilities (PROVIDES / PROVIDES_EXCLUSIVE -> MOD_HAS_* & MOD_COUNT_*) */\n")
+    foreach(_cap IN LISTS _all_caps)
+        get_property(_cap_provs GLOBAL PROPERTY "MODOS_CAP_PROVIDERS_${_cap}")
+        if(_cap_provs)
+            list(LENGTH _cap_provs _cap_cnt)
+        else()
+            set(_cap_cnt 0)
+        endif()
+
+        if(_cap_cnt GREATER 0)
+            string(APPEND _hdr "#define MOD_HAS_${_cap} 1\n")
+            string(APPEND _hdr "#define MOD_COUNT_${_cap} ${_cap_cnt}\n")
+        else()
+            string(APPEND _hdr "#define MOD_HAS_${_cap} 0\n")
+            string(APPEND _hdr "#define MOD_COUNT_${_cap} 0\n")
+        endif()
+    endforeach()
+    string(APPEND _hdr "\n")
+
+    # Active module identifiers
     string(APPEND _hdr "/* Active Modules (Layers 0..4) */\n")
     foreach(_m IN LISTS _active_mods)
         string(APPEND _hdr "#define MOD_MODULE_${_m} 1\n")
-        if(_m MATCHES "^ALLOC($|_)")
-            set(_has_alloc 1)
-        endif()
     endforeach()
-    string(APPEND _hdr "#define MOD_HAS_ALLOC ${_has_alloc}\n\n")
+    string(APPEND _hdr "\n")
 
     # Architecture & SoC capability flags
     string(APPEND _hdr "/* Architecture & SoC Capabilities */\n")
@@ -323,8 +422,9 @@ function(modos_emit_autoconf_header)
     endforeach()
     string(APPEND _hdr "\n")
 
-    # Kernel configuration parameters
+    # Configuration parameters (always exporting 64-bit unsigned CONFIG_SYSCLK_HZ ULL)
     string(APPEND _hdr "/* Configuration Parameters (CONFIG_*) */\n")
+    string(APPEND _hdr "#define CONFIG_SYSCLK_HZ ${_sysclk_digits}ULL\n")
     foreach(_v IN LISTS _config_vars)
         _modos_format_c_value("${${_v}}" _cval)
         string(APPEND _hdr "#define ${_v} ${_cval}\n")
@@ -393,6 +493,7 @@ function(modos_validate_config)
     endif()
 
     # 4. Privilege isolation guard (CONFIG_USERSPACE)
+    _modos_has_cap(MM _has_mm)
     if(CONFIG_USERSPACE)
         if(MOD_KERNEL STREQUAL "none")
             message(FATAL_ERROR
@@ -402,10 +503,10 @@ function(modos_validate_config)
             message(FATAL_ERROR
                 "Invalid configuration: CONFIG_USERSPACE=ON requires hardware MPU or MMU support.")
         endif()
-        if(NOT (CONFIG_ENABLE_MPU OR CONFIG_ENABLE_MMU))
+        if(NOT (_has_mm OR CONFIG_ENABLE_MPU OR CONFIG_ENABLE_MMU))
             message(FATAL_ERROR
-                "Invalid configuration: CONFIG_USERSPACE=ON requires an active memory management module "
-                "(CONFIG_ENABLE_MPU=ON or CONFIG_ENABLE_MMU=ON).")
+                "Invalid configuration: CONFIG_USERSPACE=ON requires an active memory module "
+                "(PROVIDES MM or CONFIG_ENABLE_MPU=ON / CONFIG_ENABLE_MMU=ON).")
         endif()
     endif()
 
@@ -433,21 +534,15 @@ function(modos_validate_config)
         endif()
     endif()
 
-    # 6. Scheduler <-> MOD_KERNEL pairing
-    get_property(_active_mods GLOBAL PROPERTY MODOS_ACTIVE_MODULES)
-    set(_has_sched FALSE)
-    foreach(_m IN LISTS _active_mods)
-        if(_m MATCHES "^SCHED_")
-            set(_has_sched TRUE)
-        endif()
-    endforeach()
+    # 6. Scheduler capability (PROVIDES SCHED) <-> MOD_KERNEL pairing
+    _modos_has_cap(SCHED _has_sched)
     if(MOD_KERNEL STREQUAL "rtos" AND NOT _has_sched)
         message(FATAL_ERROR
-            "Invalid configuration: MOD_KERNEL=rtos requires at least one scheduler module (e.g., sched_rr).")
+            "Invalid configuration: MOD_KERNEL=rtos requires a module declaring PROVIDES SCHED.")
     endif()
     if(NOT MOD_KERNEL STREQUAL "rtos" AND _has_sched)
         message(FATAL_ERROR
-            "Invalid configuration: scheduler modules require MOD_KERNEL=rtos (got MOD_KERNEL='${MOD_KERNEL}').")
+            "Invalid configuration: scheduler modules (PROVIDES SCHED) require MOD_KERNEL=rtos (got MOD_KERNEL='${MOD_KERNEL}').")
     endif()
 
     # 7. Application or Loader requirement
@@ -459,12 +554,11 @@ function(modos_validate_config)
 endfunction()
 
 # -----------------------------------------------------------------------------
-# Stage Private _passthru/ Symlinks for Omitted HAL/Kernel Modules
+# Stage Private _passthru/ Symlinks for Omitted HAL Capabilities
 #
-# Allows include/hal/*.h (and include/kernel/public/io.h when MOD_KERNEL=none
-# and CONFIG_USERSPACE=OFF) to inline Layer 0 primitives cleanly while keeping
-# arch/, soc/, and boards/ out of upper-layer -I search paths. Never exposes
-# _passthru/ in layer4 when CONFIG_USERSPACE=ON.
+# Driven strictly by declared HAL PROVIDES capabilities (HAL_CPU, HAL_MEM,
+# HAL_UART). Layer 4 NEVER receives _passthru/ links because omitted IO and
+# TIME capabilities use self-contained inline fallbacks.
 # -----------------------------------------------------------------------------
 function(modos_stage_passthru_headers)
     set(_inc_root "${CMAKE_BINARY_DIR}/modos_inc")
@@ -472,64 +566,30 @@ function(modos_stage_passthru_headers)
         file(REMOVE_RECURSE "${_inc_root}/layer${_lvl}/_passthru")
     endforeach()
 
-    get_property(_active_mods GLOBAL PROPERTY MODOS_ACTIVE_MODULES)
     get_property(_arch_dir  GLOBAL PROPERTY MODOS_ARCH_INC_DIR)
     get_property(_soc_dir   GLOBAL PROPERTY MODOS_SOC_INC_DIR)
     get_property(_board_dir GLOBAL PROPERTY MODOS_BOARD_INC_DIR)
 
-    list(FIND _active_mods "HAL"      _idx_hal_all)
-    list(FIND _active_mods "HAL_CPU"  _idx_hal_cpu)
-    list(FIND _active_mods "HAL_MEM"  _idx_hal_mem)
-    list(FIND _active_mods "HAL_UART" _idx_hal_uart)
+    _modos_has_cap(HAL_CPU  _has_hal_cpu)
+    _modos_has_cap(HAL_MEM  _has_hal_mem)
+    _modos_has_cap(HAL_UART _has_hal_uart)
 
-    set(_need_cpu_pt FALSE)
-    set(_need_mem_pt FALSE)
-    set(_need_uart_pt FALSE)
-    if(_idx_hal_all EQUAL -1)
-        if(_idx_hal_cpu EQUAL -1)
-            set(_need_cpu_pt TRUE)
-        endif()
-        if(_idx_hal_mem EQUAL -1)
-            set(_need_mem_pt TRUE)
-        endif()
-        if(_idx_hal_uart EQUAL -1)
-            set(_need_uart_pt TRUE)
-        endif()
-    endif()
-
-    # Layers 1..3 get _passthru/ links ONLY for omitted HAL units.
+    # Layers 1..3 get _passthru/ links ONLY for omitted HAL capabilities.
     foreach(_lvl IN ITEMS 1 2 3)
         set(_pt "${_inc_root}/layer${_lvl}/_passthru")
-        if(_need_cpu_pt OR _need_mem_pt)
+        if(NOT _has_hal_cpu OR NOT _has_hal_mem)
             file(MAKE_DIRECTORY "${_pt}")
             file(CREATE_LINK "${_arch_dir}" "${_pt}/arch" SYMBOLIC)
         endif()
-        if(_need_cpu_pt)
+        if(NOT _has_hal_cpu)
             file(MAKE_DIRECTORY "${_pt}")
             file(CREATE_LINK "${_board_dir}" "${_pt}/board" SYMBOLIC)
         endif()
-        if(_need_uart_pt)
+        if(NOT _has_hal_uart)
             file(MAKE_DIRECTORY "${_pt}")
             file(CREATE_LINK "${_soc_dir}" "${_pt}/soc" SYMBOLIC)
         endif()
     endforeach()
-
-    # Layer 4 gets _passthru/ ONLY when the io module is omitted AND CONFIG_USERSPACE=OFF.
-    list(FIND _active_mods "IO" _idx_mod_io)
-    if(_idx_mod_io EQUAL -1 AND NOT CONFIG_USERSPACE)
-        set(_pt4 "${_inc_root}/layer4/_passthru")
-        file(MAKE_DIRECTORY "${_pt4}")
-        file(CREATE_LINK "${CMAKE_SOURCE_DIR}/include/hal" "${_pt4}/hal" SYMBOLIC)
-        if(_need_cpu_pt OR _need_mem_pt)
-            file(CREATE_LINK "${_arch_dir}" "${_pt4}/arch" SYMBOLIC)
-        endif()
-        if(_need_cpu_pt)
-            file(CREATE_LINK "${_board_dir}" "${_pt4}/board" SYMBOLIC)
-        endif()
-        if(_need_uart_pt)
-            file(CREATE_LINK "${_soc_dir}" "${_pt4}/soc" SYMBOLIC)
-        endif()
-    endif()
 endfunction()
 
 # -----------------------------------------------------------------------------
@@ -551,6 +611,8 @@ function(modos_finalize_config)
         list(GET _parts 1 _m_layer)
         list(GET _parts 2 _m_mode)
         list(GET _parts 3 _m_is_dir)
+        list(GET _parts 4 _m_prov_csv)
+        list(GET _parts 5 _m_prov_excl_csv)
 
         set(_MODOS_CURRENT_LINK_MODE "${_m_mode}")
 
@@ -560,16 +622,38 @@ function(modos_finalize_config)
             set(_m_bin_dir "${CMAKE_BINARY_DIR}/modos_modules/${_mod_idx}_${_m_safe}")
             add_subdirectory("${_m_path}" "${_m_bin_dir}")
         else()
-            get_filename_component(_m_stem "${_m_path}" NAME_WE)
+            get_filename_component(_m_stem "${_m_path}" NAME_WLE)
+            if(_m_stem MATCHES "^lib(.+)$")
+                get_filename_component(_m_ext "${_m_path}" LAST_EXT)
+                string(TOLOWER "${_m_ext}" _m_ext_low)
+                if(_m_ext_low STREQUAL ".a" OR _m_ext_low STREQUAL ".so")
+                    set(_m_stem "${CMAKE_MATCH_1}")
+                endif()
+            endif()
+
             if(_m_layer GREATER_EQUAL 3)
+                set(_m_allow_dyn TRUE)
+            elseif(_m_layer EQUAL 2 AND _m_mode STREQUAL "DYNAMIC")
                 set(_m_allow_dyn TRUE)
             else()
                 set(_m_allow_dyn FALSE)
             endif()
+
+            set(_m_prov_list "")
+            if(NOT "${_m_prov_csv}" STREQUAL "")
+                string(REPLACE "," ";" _m_prov_list "${_m_prov_csv}")
+            endif()
+            set(_m_prov_excl_list "")
+            if(NOT "${_m_prov_excl_csv}" STREQUAL "")
+                string(REPLACE "," ";" _m_prov_excl_list "${_m_prov_excl_csv}")
+            endif()
+
             modos_define_module(
                 NAME "${_m_stem}"
                 LAYER "${_m_layer}"
                 ALLOW_DYNAMIC "${_m_allow_dyn}"
+                PROVIDES ${_m_prov_list}
+                PROVIDES_EXCLUSIVE ${_m_prov_excl_list}
                 SOURCES "${_m_path}"
             )
         endif()

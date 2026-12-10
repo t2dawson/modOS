@@ -5,11 +5,12 @@
  *   - MSP (Main Stack Pointer): used exclusively by exception/IRQ handlers.
  *   - PSP (Process Stack Pointer): used by Thread mode tasks (CONTROL.SPSEL=1).
  *
- * TCB invariant:
+ * TCB invariant & reschedule hook:
  *   - `current_tcb` and `next_tcb` point to structures whose first word
  *     (offset 0) is the saved task PSP (`tcb_t.sp`).
- *   - Declared `.weak` so bare-metal builds (MOD_KERNEL=none, without a
- *     scheduler) link cleanly without pulling in RTOS scheduler symbols.
+ *   - PendSV_Handler invokes the standardized Layer 0 hook __arch_on_reschedule()
+ *     on MSP so the active Layer 2 scheduler selects `next_tcb` (via
+ *     sched_pick_next()) and switches memory domains atomically under PRIMASK=1.
  */
 .syntax unified
 .cpu cortex-m3
@@ -17,12 +18,13 @@
 
 .weak current_tcb
 .weak next_tcb
+.extern __arch_on_reschedule
 
 .global PendSV_Handler
 .type PendSV_Handler, %function
 .thumb_func
 PendSV_Handler:
-	/* Disable IRQs across TCB pointer swap; hardware already saved R0-R3, R12, LR, PC, xPSR on PSP. */
+	/* Mask configurable IRQs across save, reschedule selection, and restore. */
 	cpsid i
 	mrs r0, psp
 	/* Push callee-saved R4-R11 onto the outgoing task's process stack. */
@@ -33,7 +35,16 @@ PendSV_Handler:
 	ldr r2, [r1]
 	str r0, [r2]
 
+	/*
+	 * Call __arch_on_reschedule() on MSP (pushing 2 words preserves 8-byte
+	 * AAPCS stack alignment). Active scheduler updates next_tcb via sched_pick_next().
+	 */
+	push {r3, lr}
+	bl __arch_on_reschedule
+	pop {r3, lr}
+
 	/* Advance current_tcb = next_tcb and load incoming task's saved SP. */
+	ldr r1, =current_tcb
 	ldr r3, =next_tcb
 	ldr r2, [r3]
 	str r2, [r1]

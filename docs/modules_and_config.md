@@ -32,10 +32,10 @@ configs/
 - **`modos_include(<relative_path>)`:** Composes reusable `.conf` fragments relative to the repository root (e.g., a board `.conf` plus a profile `.conf`).
 - **`modos_set_default(<var> <val>)`:** Used inside optional module `default.conf` files so a module supplies sensible defaults without overwriting user choices.
 - **Override precedence (highest to lowest):**
-  1. CLI `-D` flags (`-DCONFIG_TICK_HZ=200`, `-DMOD_SCHEDULER_SRC=...`)
+  1. CLI `-D` flags (`-DCONFIG_SYS_TICK_HZ=200`, `-DCONFIG_64BIT_TICKS=ON`)
   2. Top-level `.conf` (`-DMOD_CONFIG=...`) and included fragments
   3. Module `default.conf` (`modos_set_default(...)`) and opt-in `"none"` defaults (`MOD_MM=none`, `MOD_ALLOC=none`, `MOD_SCHEDULER=none`)
-- **Auto-generated `modos_autoconf.h`:** At configure time, CMake writes `${CMAKE_BINARY_DIR}/modos_inc/modos_autoconf.h` with every resolved `CONFIG_*`, `ARCH_HAS_*`, `SOC_HAS_*`, and `MOD_MODULE_<UPPER_NAME>=1` flag for every active module.
+- **Auto-generated `modos_autoconf.h`:** At configure time, CMake writes `${CMAKE_BINARY_DIR}/modos_inc/modos_autoconf.h` with every resolved `CONFIG_*` (including `#define CONFIG_SYSCLK_HZ <Hz>ULL`), `ARCH_HAS_*`, `SOC_HAS_*`, `MOD_HAS_<CAP>` (`1` or `0`), `MOD_COUNT_<CAP>` (`<N>`), and `MOD_MODULE_<UPPER_NAME>=1` flag for every active module.
 
 Example master `.conf`:
 
@@ -59,10 +59,18 @@ modos_add_static_app(examples/01_uart_multitask)
 Modules are added declaratively from `.conf` files without editing core CMake scripts:
 
 ```cmake
-modos_add_module(<path> [LAYER <0..4>] [STATIC|DYNAMIC])
+modos_add_module(<path> [LAYER <0..4>] [STATIC|DYNAMIC] [PROVIDES <caps...>] [PROVIDES_EXCLUSIVE <caps...>])
 ```
 
-- **Accepted `<path>` targets:** Both multi-file directories (containing a `CMakeLists.txt` + optional `default.conf`) and single source files (`.c`, `.cpp`, `.rs`, `.s`), resolved relative to the repository root or as an absolute out-of-tree path.
+- **Accepted `<path>` targets (source or pre-compiled binary drops):**
+  - **Multi-file directories** (containing a `CMakeLists.txt` + optional `default.conf`).
+  - **Single source files** (`.c`, `.cpp`, `.rs`, `.s`/`.S`; `.rs` builds require `MODOS_RUST_TARGET` to be explicitly set by the active board `.conf`).
+  - **Pre-compiled static archives (`.a`):** Registered as `IMPORTED STATIC` targets (supporting `PROVIDES` and `PROVIDES_EXCLUSIVE`) and linked into `kernel.elf` inside `-Wl,--whole-archive`.
+  - **Pre-compiled dynamic payloads (`.elf`, `.so`):** Copied directly into `build/rootfs/modules/` (Layer 2/3) or `build/rootfs/bin/` (Layer 4) during build without requiring source files.
+  - All paths resolve relative to the repository root or as absolute out-of-tree paths (`modos_define_board` resolves `board.cmake`, `linker.ld`, and `board_config.h` relative to `${CMAKE_CURRENT_SOURCE_DIR}`).
+- **Exclusive vs. Shared Capabilities (`PROVIDES_EXCLUSIVE` vs. `PROVIDES`):**
+  - `PROVIDES_EXCLUSIVE <CAP>` enforces singleton capability ownership dynamically (zero hardcoded singleton lists in CMake): if two active modules claim the same `PROVIDES_EXCLUSIVE` token (e.g., `ARCH`, `SOC`, `BOARD`, `RUNTIME`), configure fails immediately naming both conflicting modules.
+  - Both `PROVIDES` and `PROVIDES_EXCLUSIVE` emit `#define MOD_HAS_<CAP> 1` and `#define MOD_COUNT_<CAP> <N>` into `modos_autoconf.h`.
 - **Convenience category aliases (avoid raw `LAYER <N> STATIC` arguments):**
   - `modos_add_arch(<path>)` -> `modos_add_module(<path> LAYER 0 STATIC)`
   - `modos_add_soc(<path>)` -> `modos_add_module(<path> LAYER 0 STATIC)`
@@ -87,9 +95,9 @@ Whether a module links **`STATIC`** directly into `kernel.elf` (via `.mod_init.*
 
 | Layer | Modules | Permitted Deployment | Rationale |
 | :--- | :--- | :--- | :--- |
-| **Layer 0** (`arch/`, `soc/`, `boards/`, `runtime`) | Silicon, vectors, runtime, `context.s` | **Strictly `STATIC`** | Required before any loader exists; compile-time `static inline` pass-throughs handle removal. |
+| **Layer 0** (`arch/`, `soc/`, `boards/`, `runtime/`) | Silicon, vectors, SoC/board contracts, runtime, `context.s` | **Strictly `STATIC`** | Required before any loader exists; each claims `PROVIDES_EXCLUSIVE` (`ARCH`, `SOC`, `BOARD`, `RUNTIME`). |
 | **Layer 1** (`hal/`) | `hal/cpu`, `hal/uart`, `hal/mem` | **Strictly `STATIC`** | Bootstrap dependency for kernel/loader; dynamic loading would cause bootstrap deadlocks. |
-| **Layer 2** (`kernel/`) | `boot_*`, `sched_*`, `mm_*`, `alloc_*`, `vfs`, `hv` | **`STATIC` default** (opt-in `ALLOW_DYNAMIC TRUE`) | Core boot/MM/scheduler are static; optional subsystems (e.g., `vfs`, filesystems) may opt into `ALLOW_DYNAMIC TRUE`. |
+| **Layer 2** (`kernel/`) | `boot_*`, `time`, `sched_*`, `device`, `io`, `mm_*`, `alloc_*`, `vfs`, `hv` | **`STATIC` default** (opt-in `ALLOW_DYNAMIC TRUE`) | Core boot/time/MM/scheduler are static; optional subsystems (e.g., `vfs`, filesystems) may opt into `ALLOW_DYNAMIC TRUE`. |
 | **Layer 3** (`drivers/`) | Device & bus drivers | **`STATIC` or `DYNAMIC`** | Linked into `kernel.elf` via `.mod_init.2` or built into `build/rootfs/modules/` via `.mod_meta`. |
 | **Layer 4** (`examples/`, `apps/`) | User applications & services | **`STATIC` or `DYNAMIC`** | Linked via `modos_app` or built into `build/rootfs/bin/` for the ELF loader. |
 
@@ -103,7 +111,7 @@ Whether a module links **`STATIC`** directly into `kernel.elf` (via `.mod_init.*
 4. **Privilege & memory isolation (`CONFIG_USERSPACE=ON`):** Requires an active `mm` module (`MOD_MM != "none"`) paired with hardware support (`ARCH_HAS_MPU` or `ARCH_HAS_MMU`), and physically blocks Layer 4 from including Layer 0/1 headers.
 5. **Application entry guard:** `NOT MOD_APP_DIR` (and zero registered `modos_add_*_app` modules) without `CONFIG_ENABLE_LOADER=ON` fails at configure time.
 6. **Hardware mutual exclusion & capability checks:** `CONFIG_ENABLE_MPU && CONFIG_ENABLE_MMU` fails in both CMake and `config_check.h`; enabling `mpu`/`mmu` without matching `ARCH_HAS_MPU`/`ARCH_HAS_MMU` fails at configure time.
-7. **TCB & stack invariants (`include/kernel/internal/config_check.h`):** `CONFIG_MAX_TASKS < 2` and non-power-of-2 `CONFIG_TASK_STACK_SIZE` fail at compile time with `#error`.
+7. **TCB & stack invariants (`include/common/config_check.h`):** `CONFIG_MAX_TASKS < 2` and non-power-of-2 `CONFIG_TASK_STACK_SIZE` fail at configure time (`FATAL_ERROR`) and compile time (`#error`).
 
 ---
 
@@ -113,8 +121,8 @@ Whether a module links **`STATIC`** directly into `kernel.elf` (via `.mod_init.*
 | :--- | :--- | :--- |
 | `MOD_CONFIG` | `configs/lm3s6965_rtos.conf` | Master `.conf` file loaded by `cmake/modos_config.cmake` (composes fragments via `modos_include()`). |
 | `MOD_KERNEL` | `none` / `baremetal` / `rtos` | Selects execution tier (opt-in default `none`; profiles set `rtos` or `baremetal`). |
-| `CPU_FLAGS`, `MODOS_RUST_TARGET` | `-mcpu=cortex-m3 -mthumb`, `thumbv7m-none-eabi` | Target ISA compiler/linker flags and Rust target triple set by board `.conf`. |
+| `CPU_FLAGS`, `MODOS_RUST_TARGET` | `-mcpu=cortex-m3 -mthumb`, `thumbv7m-none-eabi` | Target ISA compiler/linker flags and explicit Rust target triple required by board `.conf` whenever `.rs` files are compiled. |
 | `ARCH_HAS_MPU`, `ARCH_HAS_MMU`, `ARCH_HAS_FPU`, `ARCH_HAS_HYP`, `SOC_HAS_UART` | Set by board `.conf` | Hardware capability flags validated at configure/compile time and emitted into `modos_autoconf.h`. |
-| `MOD_MODULE_<UPPER_NAME>`, `MOD_HAS_ALLOC` | Auto-generated in `modos_autoconf.h` | Automatically defined for every active module to drive `static inline` pass-throughs and optional stubs. |
-| `CONFIG_TICK_HZ`, `CONFIG_MAX_TASKS`, `CONFIG_TASK_STACK_SIZE`, `CONFIG_IDLE_STACK_SIZE` | `100`, `8`, `1024`, `256` | Core tick frequency and task/idle stack sizing parameters. |
+| `MOD_HAS_<CAP>`, `MOD_COUNT_<CAP>` (`ARCH`, `SOC`, `BOARD`, `RUNTIME`, `HAL_*`, `TIME`, `SCHED`, `DEVICE`, `IO`, `ALLOC`, `MM`) | Auto-generated (`1`/`0` and `<N>`) in `modos_autoconf.h` | Capability flags and provider counts driven by `PROVIDES` / `PROVIDES_EXCLUSIVE` in `modos_define_*`. |
+| `CONFIG_SYSCLK_HZ`, `CONFIG_SYS_TICK_HZ`, `CONFIG_MAX_TASKS`, `CONFIG_TASK_STACK_SIZE`, `CONFIG_IDLE_STACK_SIZE` | `12000000ULL`, `100`, `8`, `1024`, `256` | Board clock (`ULL` exported from board `.conf` / `board.cmake`), system tick rate, and task/idle stack sizes. |
 | `CONFIG_UART_IRQ_SAFE`, `CONFIG_USERSPACE`, `CONFIG_ENABLE_MPU`, `CONFIG_ENABLE_MMU`, `CONFIG_ENABLE_LOADER`, `CONFIG_TICKLESS_IDLE`, `CONFIG_64BIT_TICKS` | `ON`, `OFF`, `OFF`, `OFF`, `OFF`, `OFF`, `OFF` | Feature, privilege isolation, dynamic ELF loader, and tick-width toggles. |

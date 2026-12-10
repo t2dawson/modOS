@@ -2,6 +2,8 @@
 #define ARCH_ARM_CM3_CPU_H
 
 /*
+ * Capability: PROVIDES_EXCLUSIVE ARCH
+ *
  * Layer 0 Architecture Primitives: ARM Cortex-M3 (ARMv7-M).
  *
  * Layer boundary: Uses ONLY standard C freestanding headers (<stdint.h>,
@@ -126,11 +128,16 @@ static inline void __arch_irq_restore(uintptr_t state)
 	__asm volatile ("msr primask, %0" : : "r" ((uint32_t)state) : "memory");
 }
 
-static inline void __arch_trigger_context_switch(void)
+static inline void __arch_trigger_reschedule(void)
 {
-	/* Request PendSV; barriers ensure the write takes effect immediately. */
+	/* Pend PendSV (lowest priority 0xFF); barriers order the exception request. */
 	SCB->ICSR = SCB_ICSR_PENDSVSET_Msk;
 	__asm volatile ("dsb\nisb" ::: "memory");
+}
+
+static inline void __arch_trigger_context_switch(void)
+{
+	__arch_trigger_reschedule();
 }
 
 static inline void __arch_timer_start(uint32_t reload, void (*on_tick)(void))

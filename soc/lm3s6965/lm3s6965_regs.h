@@ -2,6 +2,8 @@
 #define SOC_LM3S6965_REGS_H
 
 /*
+ * Capability: PROVIDES_EXCLUSIVE SOC
+ *
  * Layer 0 SoC Register Map: TI Stellaris LM3S6965 (PL011-compatible UART).
  *
  * Layer boundary: SoC-fixed peripheral base addresses and MMIO register maps.

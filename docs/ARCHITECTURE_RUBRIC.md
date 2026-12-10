@@ -7,72 +7,80 @@ Before finishing ANY code generation, module addition, or refactoring task in `m
 ## 1. Core Philosophies
 
 ### Philosophy 1 — "Everything is a module"
-- **Irreducible base + canonical `include/` contracts:** Only the canonical C interface contracts in `include/` and the irreducible Layer 0 hardware boot chain (`soc/startup.c` reset vector, `board/linker.ld` + `board_config.h`, `runtime` `.data`/`.bss` + `.mod_init` implementable in Assembly, C, C++20, or `#![no_std]` Rust, and `arch` ISA flags) are permanent. Every implementation module across Layers 0–4 (`context.s`, `hal/cpu`, `hal/uart`, `kernel`, `scheduler`, `mm`, `alloc`, `drivers`, `app`, `loader`) is independently swappable **and removable**.
-- **Declarative `.conf` & append-only modules:** Users can swap, add, or disable any module via `.conf` files (`-DMOD_CONFIG=configs/...`, `modos_include()`, `modos_add_module()`, `modos_define_*`) or CLI `-D` overrides without editing core `modOS` CMake scripts or source files. Every active module registers `MOD_MODULE_<UPPER_NAME>=1` in `${CMAKE_BINARY_DIR}/modos_inc/modos_autoconf.h`.
-- **Zero-overhead `MOD_*=none` & partial-HAL pass-throughs:** When `MOD_HAL=none` (or an individual HAL unit like `hal/uart` is omitted), `include/hal/*.h` provides `static inline` forwarding to `__arch_*` / `__soc_*` without building unused HAL objects. When `MOD_MM=none` or `MOD_ALLOC=none`, contracts expand to `static inline` no-ops. When `MOD_KERNEL=none`, `runtime` runs `.mod_init` and `device.h`/`io.h` bind directly with zero kernel or HAL libraries.
-- **Static & dynamic `.mod_init` registration:** `MOD_INIT_EARLY` (`.mod_init.1`), `MOD_INIT_DRIVER` (`.mod_init.2`), `MOD_INIT_SUBSYS` (`.mod_init.3`), and `.mod_init.4` (`APP` / `main()`) drive static boot order and emit `.mod_meta` (`mod_module_desc_t`) in `DYNAMIC` builds.
-- **Multi-language modules:** Modules across Layers 0–4 (outside `include/**/*.h` and `context.s`) can be written in C, C++20 (`-fno-exceptions -fno-rtti` + `concept` adapters), or `#![no_std]` Rust (`#[repr(C)]` + `staticlib` + `#[link_section = ".mod_init.*"]`) via `modos_add_module()`.
+- **Irreducible Layer 0 BSP + canonical `include/` contracts:** Only the canonical C interface contracts in `include/` (`common/`, `arch/`, `soc/`, `board/`, `hal/`, `kernel/internal/`, `kernel/public/`) and the irreducible Layer 0 BSP boot chain (`arch/` [`PROVIDES_EXCLUSIVE ARCH`], `soc/` [`PROVIDES_EXCLUSIVE SOC`], `boards/` [`PROVIDES_EXCLUSIVE BOARD`], and top-level `runtime/` [`PROVIDES_EXCLUSIVE RUNTIME`], implementable in Assembly, C, C++20, or `#![no_std]` Rust) are permanent. Every implementation module across Layers 0–4 (`context.s`, `hal/cpu`, `hal/uart`, `hal/mem`, `kernel/*`, `drivers/*`, `app`, `loader`) is independently swappable **and removable**, and may be supplied as source (`.c`, `.cpp`, `.rs`, `.s`) or pre-compiled binary drops (`.a`, `.elf`, `.so`).
+- **Declarative `.conf` & capability-driven (`PROVIDES` / `PROVIDES_EXCLUSIVE`):** Users add, swap, or remove modules via `.conf` files (`-DMOD_CONFIG=configs/...`, `modos_include()`, `modos_add_*()`, `modos_define_*()`) without editing core CMake scripts. Modules declare explicit `PROVIDES <CAP>` (additive) or `PROVIDES_EXCLUSIVE <CAP>` (singleton; colliding providers fail at configure time naming both modules, with zero hardcoded CMake singleton lists), emitted as `#define MOD_HAS_<CAP> 1|0` and `#define MOD_COUNT_<CAP> <N>` in `modos_autoconf.h`. Contract headers document their capability token via `/* Capability: PROVIDES_EXCLUSIVE ... */` / `/* Capability: PROVIDES ... */`.
+- **Zero-overhead capability pass-throughs (`MOD_HAS_*`):** When `MOD_HAS_HAL_CPU == 0`, `MOD_HAS_HAL_UART == 0`, `MOD_HAS_HAL_MEM == 0`, `MOD_HAS_TIME == 0`, `MOD_HAS_DEVICE == 0`, `MOD_HAS_IO == 0`, `MOD_HAS_SCHED == 0`, or `MOD_HAS_ALLOC == 0`, headers compile as self-contained `static inline` pass-throughs or stubs without building unused archives.
+- **Static & dynamic `.mod_init` registration (`include/common/module.h`):** `MOD_INIT_EARLY` (`.mod_init.1`), `MOD_INIT_DRIVER` (`.mod_init.2`), `MOD_INIT_SUBSYS` (`.mod_init.3`), and `MOD_INIT_APP` (`.mod_init.4`) drive static boot order and emit `.mod_meta` (`mod_module_desc_t`) in `DYNAMIC` builds.
+- **Multi-language modules:** Modules across Layers 0–4 (outside `include/**/*.h` and `context.s`) can be written in C, C++20 (`-fno-exceptions -fno-rtti` + `concept` adapters), or `#![no_std]` Rust (`#[repr(C)]` + `staticlib` + `#[link_section = ".mod_init.*"]`). All `include/kernel/public/*.h` headers MUST include `#ifdef __cplusplus extern "C" { #endif` guards.
 
 ### Philosophy 2 — "Improve on Zephyr/Linux/FreeRTOS"
-- **NO Kconfig / token-pasting macro soup:** Avoid Zephyr-style `DT_INST_FOREACH_*` preprocessor code generation. Use declarative `.conf` files (`modos_autoconf.h`), plain IDE-navigable C structs, `static inline` helpers, `MOD_FUNC_IMPL(contract_fn, impl_fn)` (`extern typeof(contract_fn) contract_fn __attribute__((alias(#impl_fn)))`), and `ops` vtables (`k_device_t`, `sched_ops_t`, `hal_ops_t`).
-- **NO hardcoded upward ISR or hook names across layers:** Use runtime callback registration (`hal_timer_init(tick_hz, on_tick)`) and standardized weak arch-to-kernel hooks (`__arch_on_tick`, `__arch_on_reschedule`, `__arch_on_syscall`) so Layer 0 (`startup.c`) and Layer 1 (`hal_cpu.c`) never hardcode Layer 2 (`sched_tick`) symbols.
-- **NO giant monolithic files with `#ifdef` spaghetti:** Put each module variant in its own `.c`/`.cpp`/`.rs` file selected by CMake (e.g., `sched_rr.c`, `sched_composite.c`, `boot_rtos.c`, `boot_baremetal.c`).
+- **NO Kconfig / token-pasting macro soup:** Use declarative `.conf` files (`modos_autoconf.h`), plain C structs, `static inline` helpers, `MOD_FUNC_IMPL(contract_fn, impl_fn)` (`extern __typeof__(contract_fn) contract_fn __attribute__((alias(#impl_fn)))`), and `ops` vtables (`k_device_t`, `sched_ops_t`).
+- **NO hardcoded upward ISR names or skip-layer coupling:** Layer 0 invokes runtime callbacks and weak hooks (`__arch_on_tick`, `__arch_on_reschedule`, `__arch_on_syscall`), bridged through Layer 1 (`hal_on_tick`, `hal_on_reschedule`) into Layer 2. When `MOD_HAS_HAL_CPU == 0`, Layer 2 `.c` modules bind `__arch_on_*` via `MOD_FUNC_IMPL` directly without `#include "arch/*.h"`.
+- **NO giant monolithic files with `#ifdef` spaghetti:** Put each module variant in its own directory/file selected by `.conf`.
+
+### Philosophy 3 — "Only Add, Never Redesign"
+- **Permanent, layer-pure contracts:** New architectures, SoCs, boards, schedulers, drivers, and OS personalities plug into existing `include/` contracts and CMake capability tokens (`PROVIDES` / `PROVIDES_EXCLUSIVE`) additively without mutating unrelated layers or leaking upper-layer types downward.
 
 ---
 
-## 2. Strict 5-Layer Bottom-Up Dependency Hierarchy (Zero Upward Includes)
+## 2. Strict Adjacent-Layer Dependency Matrix (Zero Upward & Zero Skip-Layer Includes)
 
-Verify `#include` statements and per-layer `modos_inc/` include directories across `LAYER 0`..`4`:
+Verify `#include` statements and staged `modos_inc/layer0`..`layer4` directories across all five layers:
 
-1. **Layer 0 (`arch/`, `soc/`, `boards/`, `runtime`):**
-   - Stateless hardware registers, conditional assembly context switching (`context.s` omitted when `MOD_KERNEL != "rtos"`), vector tables, board clock/memory/linker maps, `boot_args_t`, and `runtime` (Assembly, C, C++20, or `#![no_std]` Rust). Strictly `STATIC`.
-   - **MUST NOT** `#include` anything from `hal/`, `kernel/`, `drivers/`, or `examples/`/`app/`. Allowed headers: `<stdint.h>`, `<stddef.h>`, `<stdbool.h>`, `include/arch/*.h` (`runtime.h`, `irq.h`, `module_abi.h`), `modos_autoconf.h`, and Layer 0 headers.
-   - **MUST NOT** contain OS locking primitives (mutexes/semaphores).
+- **`include/common/` (`config_check.h`, `module.h`) + `modos_autoconf.h`:** 100% layer-agnostic ABI/config contracts staged into `layer0`..`layer4`. `include/common/` MUST NEVER contain device, driver, console, or upper-layer structs (`config_check.h` depends ONLY on `modos_autoconf.h`).
+1. **Layer 0 (`arch/`, `soc/`, `boards/`, `runtime/`):**
+   - Strictly `STATIC`. Conditional `context.s` omitted when `MOD_KERNEL != "rtos"`.
+   - Symmetrical contracts (`include/arch/*.h`, `include/soc/soc.h`, `include/board/board.h`) are staged into `layer0` and `layer1` ONLY.
+   - May include **ONLY** freestanding standard headers (`<stdint.h>`, `<stddef.h>`, `<stdbool.h>`), `common/*.h`, `modos_autoconf.h`, and Layer 0 headers (`arch/*.h`, `soc/*.h`, `board/*.h`, `board_config.h`). **MUST NOT** include `hal/`, `kernel/`, `drivers/`, or `examples/`.
+   - **MUST NOT** contain OS locking primitives (mutexes/semaphores) or kernel/driver struct types.
 2. **Layer 1 (`hal/`):**
-   - Architecture-, SoC-, and board-agnostic hardware abstraction (`hal/cpu`, `hal/mem`, `hal/uart`), or `static inline` pass-throughs when omitted/`MOD_HAL=none`. Strictly `STATIC`.
-   - **MUST NOT** contain architecture-specific register names, inline assembly (outside Layer 0 primitives), or `#include "kernel/..."`. Calls downward **ONLY** to `__arch_*` and `__soc_*` primitives.
+   - Strictly `STATIC`. Granular units (`hal/cpu`, `hal/mem`, `hal/uart`) declaring `PROVIDES HAL_*`.
+   - May include **ONLY** standard headers, `common/*.h`, `modos_autoconf.h`, Layer 0 headers (`arch/*.h`, `soc/*.h`, `board/*.h`, `board_config.h`), and `hal/*.h`. **MUST NOT** include `kernel/`, `drivers/`, or `examples/`.
 3. **Layer 2 (`kernel/`):**
-   - Portable OS core (`boot_rtos/`, `boot_baremetal/`, `sched_rr/`, `device/`, `io/`, future `mm_*`, `alloc_*`, `vfs`, `hv`). `STATIC` by default (opt-in `ALLOW_DYNAMIC TRUE` for subsystems).
-   - Interacts with hardware **ONLY** through `include/hal/*.h` and `ARCH_HAS_*` / `SOC_HAS_*` capability flags.
-   - Declares `extern int main(void) __attribute__((weak));` in boot modules so static apps and standalone loader builds link cleanly.
+   - Portable OS core (`boot_rtos/`, `boot_baremetal/`, `time/`, `sched_rr/`, `device/`, `io/`, future `mm_*`, `alloc_*`, `vfs`, `hv`). `STATIC` by default (`ALLOW_DYNAMIC TRUE` opt-in).
+   - May include **ONLY** standard headers, `common/*.h`, `modos_autoconf.h`, `hal/*.h`, `kernel/internal/*.h`, and `kernel/public/*.h`. **MUST NEVER** skip Layer 1 to include `arch/*.h`, `soc/*.h`, or `board/*.h`.
 4. **Layer 3 (`drivers/`):**
-   - Device, bus, and filesystem drivers (`STATIC` or `DYNAMIC`).
-   - Interacts **ONLY** with `include/kernel/internal/device.h`, `include/kernel/internal/module.h`, `include/kernel/internal/kernel_config.h`, `include/kernel/public/*`, and `include/hal/*`. Registers via `MOD_INIT_DRIVER(...)`.
+   - Device, bus, and filesystem drivers (`STATIC` or `DYNAMIC`), registering via `MOD_INIT_DRIVER(...)`.
+   - May include **ONLY** standard headers, `common/*.h`, `modos_autoconf.h`, `hal/*.h`, `kernel/internal/device.h`, and `kernel/public/*.h`. **MUST NOT** include `arch/`, `soc/`, or `board/`.
 5. **Layer 4 (`examples/`, `apps/`):**
    - User applications and microkernel services (`STATIC` or `DYNAMIC`).
-   - Compiled **ONLY** with `include/kernel/public/` (`modos_public_api`). Physically blocked at compile time from including `include/kernel/internal/`, `include/hal/`, `include/arch/`, `arch/`, `soc/`, or `boards/`—including under `CONFIG_USERSPACE=ON`, where calls cross `SVC`/`ecall` behind `include/kernel/public/*.h`.
+   - Compiled **ONLY** with `common/*.h`, `modos_autoconf.h`, and `include/kernel/public/*.h` (`modos_public_api` / `layer4`). Physically blocked from `arch/`, `soc/`, `hal/`, and `kernel/internal/` (and `layer4/_passthru` is NEVER staged in any build mode).
 
 ---
 
 ## 3. Build-Time & Hardware Safety Rules
 
-- **Configure/Compile-Time Dependency & Privilege Guards:**
-  - Missing mandatory Layer 0 boot artifacts (`startup.c`, `linker.ld`, `board_config.h`, `runtime`, `arch` ISA flags) -> `FATAL_ERROR`
+- **Configure/Compile-Time Dependency & Privilege Guards (`cmake/modos_config.cmake` & `include/common/config_check.h`):**
+  - Missing mandatory Layer 0 boot artifacts (`arch`, `soc`, `board`, `runtime`, `LINKER_SCRIPT`, `BOARD_CONFIG_H`) -> `FATAL_ERROR`
+  - `MOD_KERNEL == "none"` combined with any Layer 2 kernel module -> `FATAL_ERROR`
   - `DYNAMIC` modules without `CONFIG_ENABLE_LOADER=ON` or with `MOD_KERNEL == "none"` -> `FATAL_ERROR`
-  - `MOD_KERNEL == "rtos"` without a valid scheduler, or active scheduler when `MOD_KERNEL != "rtos"` -> `FATAL_ERROR`
-  - `mm`, `loader`, or `alloc` enabled when `MOD_KERNEL == "none"` -> `FATAL_ERROR`
-  - `CONFIG_USERSPACE=ON` without active `mm` module + `ARCH_HAS_MPU`/`ARCH_HAS_MMU`, or Layer 4 accessing Layer 0/1 headers -> `FATAL_ERROR` / compile error
+  - `MOD_KERNEL == "rtos"` without a module declaring `PROVIDES SCHED`, or `PROVIDES SCHED` active when `MOD_KERNEL != "rtos"` -> `FATAL_ERROR`
+  - `CONFIG_USERSPACE=ON` without `PROVIDES MM` (or `CONFIG_ENABLE_MPU`/`CONFIG_ENABLE_MMU`) + hardware `ARCH_HAS_MPU`/`ARCH_HAS_MMU` -> `FATAL_ERROR`
   - `CONFIG_ENABLE_MPU && CONFIG_ENABLE_MMU` -> `FATAL_ERROR` / `#error`
   - Zero Layer 4 app modules (`modos_add_*_app`) with `CONFIG_ENABLE_LOADER=OFF` -> `FATAL_ERROR`
-  - `CONFIG_MAX_TASKS < 2` or non-power-of-2 `CONFIG_TASK_STACK_SIZE` -> `FATAL_ERROR` / `#error` in `include/kernel/internal/config_check.h`
-- **Per-Module CMake Libraries & Conditional `context.s`:** Active modules compile via `modos_define_*` into per-module static archives (`libmodos_<name>.a`) or `DYNAMIC` ELFs (`build/rootfs/modules/`, `build/rootfs/bin/`). `context.s` is omitted when `MOD_KERNEL != "rtos"`. Static archives containing `.mod_init.*`, `.isr_vector`, or weak `main()` overrides link with `-Wl,--whole-archive`.
-- **Silicon-Accurate Register Access:** SoC primitives and drivers must poll hardware status flags (e.g., `while ((UART0->FR & UART_FR_TXFF_Msk) != 0U) {}`).
-- **ABI, Types & Memory Alignment:** Keep `uintptr_t *sp;` at **offset 0** of `tcb_t` (followed by `mem_domain_t mem` and opaque `uintptr_t sched_priv`); use `uintptr_t`, `size_t`, and configurable `mod_tick_t`; maintain 8-byte `AAPCS` stack alignment; keep `CONFIG_TASK_STACK_SIZE` a positive power of 2.
+  - `CONFIG_MAX_TASKS < 2` or non-power-of-2 `CONFIG_TASK_STACK_SIZE` -> `FATAL_ERROR` / `#error`
+- **Out-of-Tree Board Resolution & `MODOS_RUST_TARGET`:** `modos_define_board` MUST resolve `LINKER_SCRIPT`, `BOARD_CONFIG_H`, and `board.cmake` relative to `${CMAKE_CURRENT_SOURCE_DIR}`, and export `#define CONFIG_SYSCLK_HZ <Hz>ULL` into `modos_autoconf.h`. Compiling `.rs` sources MUST require `MODOS_RUST_TARGET` to be explicitly set by the active board `.conf` (never silently guessed).
+- **Self-Contained Public Header Fallbacks & `extern "C"` Guards:** Every `include/kernel/public/*.h` header MUST include `extern "C"` guards for C++20 compatibility, and when its capability (`MOD_HAS_IO`, `MOD_HAS_TIME`, `MOD_HAS_SCHED`) is `0`, provide self-contained `static inline` fallbacks without referencing `kernel/internal/` or Layer 0/1 headers.
+- **Single-Definition Rule for `MOD_FUNC_IMPL`:** Never place `MOD_FUNC_IMPL` (or any non-inline symbol definition) inside multi-included headers (such as `include/hal/hal_cpu.h`); emit `MOD_FUNC_IMPL(...)` strictly inside C/C++ implementation files using ISO-clean `__typeof__` (cross-TU C/C++ or Rust binds via `extern "C"` / `#[export_name = "..."]`).
+- **Shared Cross-Translation-Unit State for Inline Pass-Throughs:** Never declare mutable `static` state inside headers for cross-TU handoff, and never place device/driver structs inside `include/common/`. Shared inline pass-through slots (`void *__modos_inline_devs[4]`) MUST be defined once as opaque `void *` storage in `runtime/runtime.c` so Layer 0 stays free of `kernel/` headers while Layer 3 drivers and Layer 4 apps share one `.bss` table.
+- **`MOD_HAS_HAL_CPU == 0` Reschedule & Tick Binding:** When `MOD_HAS_HAL_CPU == 0 && MOD_HAS_SCHED == 1`, the scheduler `.c` module (`kernel/sched_rr/sched_rr.c`) MUST bind `extern void __arch_on_reschedule(void); MOD_FUNC_IMPL(__arch_on_reschedule, ...);` (and `kernel/time/time.c` binds `__arch_on_tick` when `MOD_HAS_HAL_CPU == 0`) with zero `#include "arch/*.h"` directives in `kernel/`.
+- **Silicon-Accurate Register Access & ABI Alignment:** Poll hardware status flags (`UART_FR_TXFF_Msk`), keep `uintptr_t *sp;` at **offset 0** of `tcb_t`, maintain 8-byte `AAPCS` stack alignment, keep `rr_sched_init()` idempotent across `.mod_init.4`, and standardize tick rate on `CONFIG_SYS_TICK_HZ`.
 
 ---
 
 ## 4. Code Quality & Verification Checklist (Run Before Completing Any Task)
 
-1. **Comments:** Every new or modified C, C++, Rust, header, assembly, `.conf`, and CMake file includes clear, concise comments explaining layer boundaries, hardware register bitfields, callback/alias bindings, and public vs. internal API contracts.
-2. **Unified Layer Isolation (`LAYER 0`..`4`):** Verify staged `modos_inc/` include directories, `grep -rn '#include'`, and `build/compile_commands.json` confirm zero upward includes across all 5 layers.
-3. **`MOD_MODULE_<NAME>` Header Pass-Through Compliance:** Verify `MOD_HAL=none`, partial HAL (e.g., `hal/cpu` without `hal/uart`), `MOD_KERNEL=none`, `MOD_MM=none`, and `MOD_ALLOC=none` compile via `static inline` pass-throughs with zero stub archive overhead.
-4. **`MOD_FUNC_IMPL` Type-Checked Aliasing:** Verify all `MOD_FUNC_IMPL(contract_fn, impl_fn)` bindings pass `typeof()` signature checks with zero wrapper overhead at `-O0`.
-5. **Conditional `context.s` & Clean Compile:** Build with `-Wall -Wextra -ffreestanding -nostdlib` with **zero compiler or linker warnings**, and confirm `context.s` is omitted when `MOD_KERNEL != "rtos"`.
-6. **`CONFIG_USERSPACE` & Capability Guards:** Verify `CONFIG_USERSPACE=ON` requires `mm` + `ARCH_HAS_MPU`/`ARCH_HAS_MMU` and blocks Layer 4 from Layer 0/1 headers, and confirm `ARCH_HAS_*` / `SOC_HAS_*` guards reject unsupported configs.
-7. **Multi-Config QEMU Boot Verification:** Confirm clean builds and expected runtime output in QEMU (`qemu-system-arm -M lm3s6965evb -nographic -icount shift=3 -kernel ...`) across:
-   - `rtos` (`MOD_KERNEL=rtos`)
-   - `baremetal` (`MOD_KERNEL=baremetal`)
-   - `raw` (`MOD_KERNEL=none`, `MOD_HAL=none`)
-   - partial HAL (e.g., `hal/cpu` enabled, `hal/uart` omitted)
-   - `L0 + drivers + app` (`MOD_KERNEL=none` with Layer 3 driver + Layer 4 app)
-   - driver-less RTOS (`MOD_KERNEL=rtos` with zero HAL and zero drivers).
+1. **Comments:** Every new or modified C, C++, Rust, header, assembly, `.conf`, and CMake file includes clear, concise comments explaining layer boundaries, hardware register bitfields, rollover math, callback/alias bindings, and API contracts.
+2. **Strict Adjacent-Layer Include Audit (Zero Matches Required):**
+   - `grep -rnE '#include\s+"(hal|kernel|drivers|examples)/' arch/ soc/ boards/ runtime/ include/arch/ include/soc/ include/board/ include/common/`
+   - `grep -rnE '#include\s+"(kernel|drivers|examples)/' hal/`
+   - `grep -rnE '#include\s+"(arch|soc|board|drivers|examples)/' kernel/`
+   - `grep -rnE '#include\s+"(arch|soc|board|hal|kernel/internal)/' include/kernel/public/ examples/`
+3. **Capability (`PROVIDES` / `PROVIDES_EXCLUSIVE` / `MOD_HAS_*` / `MOD_COUNT_*`) & Pass-Through Compliance:** Verify zero filename-regex checks and zero hardcoded singleton lists in `cmake/`, verify duplicate `PROVIDES_EXCLUSIVE` tokens trigger `FATAL_ERROR` naming both conflicting modules, verify `MOD_HAS_*` pass-throughs (`MOD_HAL=none`, partial HAL, `MOD_HAS_TIME=0`, `MOD_HAS_IO=0`, `MOD_KERNEL=none`), verify opaque `void *__modos_inline_devs[4]` in `runtime/runtime.c` (with zero device structs in `include/common/`), verify `MOD_HAS_HAL_CPU == 0 && MOD_HAS_SCHED == 1` binds `__arch_on_reschedule` (and `__arch_on_tick` in `time.c`) inside `.c` files without `#include "arch/*.h"`, and verify `extern "C"` guards on all `include/kernel/public/*.h`.
+4. **Single-Definition `MOD_FUNC_IMPL` & Clean Compile:** Confirm zero `MOD_FUNC_IMPL` definitions appear in multi-included headers, and build with `-Wall -Wextra -ffreestanding -nostdlib -g -O0` with **zero compiler or linker warnings**, verifying `__typeof__`-checked `MOD_FUNC_IMPL` aliases and conditional `context.s`.
+5. **Multi-Config QEMU Boot Verification (`qemu-system-arm -M lm3s6965evb -nographic -icount shift=3`):**
+   - `configs/lm3s6965_rtos.conf`
+   - `configs/lm3s6965_baremetal.conf`
+   - `configs/lm3s6965_raw.conf`
+   - `rtos` without `kernel/time` (verifying calibrated `nop` fallback + monotonic `fallback_ticks`)
+   - partial HAL / `MOD_HAL=none` RTOS and `L0 + drivers + app`.

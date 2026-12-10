@@ -2,6 +2,7 @@
 #
 # Conditional context.s: assembly context switching is compiled ONLY when
 # MOD_KERNEL STREQUAL "rtos"; baremetal and raw modes omit context.s cleanly.
+# Claims PROVIDES_EXCLUSIVE ARCH so two architecture modules can never collide.
 
 set(_arm_cm3_srcs startup.c)
 if(MOD_KERNEL STREQUAL "rtos")
@@ -10,5 +11,6 @@ endif()
 
 modos_define_arch(
     NAME arm_cm3
+    PROVIDES_EXCLUSIVE ARCH
     SOURCES ${_arm_cm3_srcs}
 )

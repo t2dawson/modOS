@@ -6,7 +6,7 @@ This document describes the converged 5-layer architecture of `modOS`: how every
 
 ## 1. Unified Layer-Based Module Model (`LAYER 0`..`4`)
 
-`modOS` enforces a strict bottom-up directed acyclic graph (DAG) from silicon to applications. Lower layers **never** include headers from or hardcode symbols belonging to upper layers.
+`modOS` enforces a strict adjacent-layer directed acyclic graph (DAG) from silicon to applications. Lower layers **never** include headers from upper layers, and upper layers **never** skip intermediate layers (e.g., Layer 2 never includes Layer 0 `arch/` or `soc/`). Layer-agnostic contracts (`include/common/config_check.h`, `include/common/module.h`) and `modos_autoconf.h` are staged into every layer (`layer0`..`layer4`).
 
 ```text
 Layer 4: Application (apps/*, examples/*, user services)        [modos_app]
@@ -21,33 +21,38 @@ Layer 2: Kernel Core (kernel/: boot_rtos, sched_*, mm_*, vfs, hv)[modos_kernel]
 Layer 1: Hardware Abstraction (hal/cpu, hal/uart, or inline)    [modos_hal]
    |  #include "hal/*.h" + Layer 0 arch/soc/board headers
    v
-Layer 0: Silicon & Startup (arch/, soc/, boards/, runtime)      [modos_arch]
+Layer 0: Silicon & BSP Startup (arch/, soc/, boards/, runtime/) [modos_arch]
 ```
 
 Each layer supports multiple independent modules rather than monolithic per-layer blobs:
-- **Layer 0:** `arch`, `soc`, `board`, `runtime`
+- **Layer 0 (BSP):** `arch/*` (`PROVIDES_EXCLUSIVE ARCH`), `soc/*` (`PROVIDES_EXCLUSIVE SOC`), `boards/*` (`PROVIDES_EXCLUSIVE BOARD`), `runtime/` (`PROVIDES_EXCLUSIVE RUNTIME`)
 - **Layer 1:** `hal/cpu`, `hal/uart`, `hal/mem`
-- **Layer 2:** `kernel/boot_rtos`, `kernel/boot_baremetal`, `kernel/sched_rr`, `kernel/sched_composite`, `kernel/mm_sv39`, `kernel/vfs`, `kernel/hv`, `kernel/alloc`
+- **Layer 2:** `kernel/boot_rtos`, `kernel/boot_baremetal`, `kernel/time`, `kernel/sched_rr`, `kernel/sched_composite`, `kernel/device`, `kernel/io`, `kernel/mm_sv39`, `kernel/vfs`, `kernel/hv`, `kernel/alloc`
 - **Layer 3:** `drivers/*` (e.g., `drivers/uart_lm3s`)
 - **Layer 4:** `apps/*` / `examples/*`
 
-Users can invent and plug in new modules in any layer via unified `modos_define_*` / `modos_add_module()` helpers and declarative `.conf` files **without editing core CMake scripts**. Every active module automatically registers `MOD_MODULE_<UPPER_NAME>=1` in the generated `${CMAKE_BINARY_DIR}/modos_inc/modos_autoconf.h`, enabling clean compile-time capability checks without manual `#define` bookkeeping.
+Users can invent and plug in new source modules (`.c`, `.cpp`, `.rs`, `.s`) or pre-compiled binary drops (`.a` static archives, `.elf`/`.so` dynamic payloads) in any layer via unified `modos_define_*` / `modos_add_module()` helpers and declarative `.conf` files **without editing core CMake scripts**. Modules declare explicit `PROVIDES <CAP>` (shared/additive) or `PROVIDES_EXCLUSIVE <CAP>` (singleton, failing fast at configure time if two modules claim the same token, with zero hardcoded CMake singleton lists). `cmake/modos_config.cmake` emits `#define MOD_HAS_<CAP> 1|0` and `#define MOD_COUNT_<CAP> <N>` alongside `#define MOD_MODULE_<UPPER_NAME> 1` and `#define CONFIG_SYSCLK_HZ <Hz>ULL` in `${CMAKE_BINARY_DIR}/modos_inc/modos_autoconf.h`, and each contract header documents its governing capability token (`/* Capability: PROVIDES_EXCLUSIVE ... */`).
 
 ### Compile-Time Include Isolation (`modos_inc/layer0`..`layer4`)
 
-`cmake/modos_module.cmake` stages isolated per-layer symlink trees under `${CMAKE_BINARY_DIR}/modos_inc/layer0` .. `layer4` alongside the generated `modos_autoconf.h` (plus private `_passthru/` links only for omitted HAL/kernel units, never exposed to `layer4` when `CONFIG_USERSPACE=ON`). Layer 4 applications are physically blocked at compile time from `#include`-ing Layer 0, Layer 1, or Layer 2 internal headers.
+`cmake/modos_module.cmake` stages isolated per-layer symlink trees under `${CMAKE_BINARY_DIR}/modos_inc/layer0` .. `layer4` alongside pure zero-dependency `common/` (`include/common/config_check.h`, `include/common/module.h`—never containing device or driver structs) and `modos_autoconf.h`:
+- `layer0`: `common/`, `arch/`, `soc/` (`include/soc/soc.h`), `board/` (`include/board/board.h`) (+ active Layer 0 `arch`/`soc`/`board` dirs)
+- `layer1`: `common/`, `arch/`, `soc/`, `board/`, `hal/` (+ active Layer 0 `arch`/`soc`/`board` dirs)
+- `layer2`: `common/`, `hal/`, `kernel/internal/`, `kernel/public/` (physically blocks `arch/`, `soc/`, and `board/`)
+- `layer3`: `common/`, `hal/`, `kernel/internal/`, `kernel/public/` (physically blocks `arch/`, `soc/`, and `board/`)
+- `layer4`: `common/`, `kernel/public/` ONLY (physically blocks `arch/`, `soc/`, `board/`, `hal/`, and `kernel/internal/`)
 
 ---
 
 ## 2. Irreducible Layer 0 vs. Full Removability
 
-In `modOS`, **"Everything is a module"** means only the canonical `include/` C interface contracts and the **irreducible Layer 0 hardware boot chain** are permanent:
+In `modOS`, **"Everything is a module"** means only the canonical `include/` C interface contracts (`common/`, `arch/`, `soc/`, `board/`, `hal/`, `kernel/`) and the **irreducible Layer 0 BSP boot chain** (`arch/`, `soc/`, `boards/`, `runtime/`) are permanent:
 
-1. **`soc/startup.c` reset vector:** Provides the architectural vector table / reset entry required by silicon to begin executing after reset.
-2. **`board/linker.ld` + `board_config.h`:** Defines physical Flash/RAM regions, clock frequencies, and `.mod_init.*` section placement.
-3. **`runtime` (`.data`/`.bss` + `.mod_init`):** Copies `.data` from ROM/Flash (`_sidata`) to SRAM (`_sdata.._edata`), zeroes `.bss` (`_sbss.._ebss`), runs `.mod_init.*`, and hands off `boot_args_t` to weak `os_boot_entry(args)` (or invokes weak `main()` directly when `MOD_KERNEL=none`). All canonical linker symbols (`_sidata`, `_sdata`, `_edata`, `_sbss`, `_ebss`, `_estack`, `__mod_init_start`, `__mod_init_end`) live in `include/arch/runtime.h`.
-   - *Why `runtime` stays separate from `Reset_Handler`:* Decoupling `runtime` from the hardware reset vector allows future **non-XIP RAM-loaded targets** (where a bootloader or ELF loader loads the image directly into RAM before jumping to `runtime`) to reuse the exact same runtime setup. `runtime` itself may be written in Assembly, C, C++20, or `#![no_std]` Rust.
-4. **`arch` ISA flags:** Target compiler/linker ABI flags (`CPU_FLAGS`, e.g., `-mcpu=cortex-m3 -mthumb`).
+1. **`arch/` (`PROVIDES_EXCLUSIVE ARCH`):** Provides target ISA compiler/linker flags (`CPU_FLAGS`), vector/reset entry (`startup.c`), weak arch-to-kernel hooks (`include/arch/irq.h`), and conditional `context.s`.
+2. **`soc/` (`PROVIDES_EXCLUSIVE SOC`):** Provides chip MMIO register maps, stateless peripheral primitives, and optional early chip init (`void __soc_init(void);` in `include/soc/soc.h`).
+3. **`boards/` (`PROVIDES_EXCLUSIVE BOARD`):** Defines physical Flash/RAM regions (`linker.ld`), board defaults (`board.cmake`), and validated timing constants (`board_config.h` + `include/board/board.h`, exporting `#define CONFIG_SYSCLK_HZ <Hz>ULL`).
+4. **`runtime/` (`PROVIDES_EXCLUSIVE RUNTIME`):** Top-level language-agnostic runtime (`runtime/runtime.c`) that copies `.data` (`_sidata` -> `_sdata.._edata`), zeroes `.bss` (`_sbss.._ebss`, including the opaque `void *__modos_inline_devs[4]` inline-device slot table), invokes optional `__soc_early_init()` / `__board_early_init()`, runs `.mod_init.1`..`.4`, and hands off `boot_args_t` to weak `os_boot_entry(args)` (or weak `main()` directly when `MOD_KERNEL=none`). All canonical linker symbols live in `include/arch/runtime.h`.
+   - *Why `runtime/` stays separate from `Reset_Handler`:* Decoupling `runtime/` from the hardware reset vector allows future **non-XIP RAM-loaded targets** (where a bootloader or ELF loader loads the image directly into RAM before jumping to `runtime`) to reuse the exact same runtime setup. `runtime/` itself may be written in Assembly, C, C++20, or `#![no_std]` Rust.
 
 ### Combinatorial Matrix of Removable Modules
 
@@ -125,7 +130,9 @@ The permanent contracts in `include/` lock in key ABI invariants before Stage 2+
   - `uintptr_t *sp;` is pinned at **offset 0** so assembly context switchers (`PendSV_Handler`, `__arch_start_first_task`) load and store SP directly via `[tcb_ptr]`.
   - `mem_domain_t mem;` carries stack bounds (`stack_base`, `stack_size`) or MMU roots (`page_table_root`).
   - Opaque `uintptr_t sched_priv;` lets pluggable schedulers attach per-task policy state without altering `tcb_t`.
-- **Architecture-Width Types:** Uses `uintptr_t`, `size_t`, and configurable `mod_tick_t` (32-bit by default, or 64-bit via `CONFIG_64BIT_TICKS`) across 32-bit Cortex-M, 32/64-bit RISC-V, and x86_64.
+- **Architecture-Width Types & Stage 2 Time/Task Contracts:**
+  - Uses `uintptr_t`, `size_t`, configurable `mod_tick_t` / signed `mod_s_tick_t` (`uint32_t`/`int32_t` by default, or `uint64_t`/`int64_t` via `CONFIG_64BIT_TICKS`), and `MOD_MAX_SLEEP_TICKS` for rollover-safe two's-complement tick deltas `(mod_s_tick_t)(now - target) >= 0`.
+  - `kernel/time` implements `__arch_on_tick()`, `os_get_ticks()`, and chunked `os_sleep_ms()` (calling `sched_sleep_until()` in `rtos` mode or `hal_cpu_idle()` WFI loops in `baremetal` mode), while `kernel/sched_rr` implements `sched_tick(now)`, `sched_sleep_until()`, `sched_yield()` / `os_task_yield()`, and `sched_pick_next()` via `hal_trigger_reschedule()` + `PendSV_Handler` -> `__arch_on_reschedule()`.
 - **Weak Arch-to-Kernel Hooks & Early Boot Forwarding:**
   - Standardized weak hooks (`__arch_on_tick`, `__arch_on_reschedule`, `__arch_on_syscall`) keep Layer 0 trap handlers decoupled from Layer 2 policies.
   - `boot_args_t` (`include/arch/runtime.h`) forwards early bootloader/hypervisor registers (e.g., DTB address or hypervisor boot arguments) from `Reset_Handler` -> `runtime` -> `os_boot_entry(args)`.

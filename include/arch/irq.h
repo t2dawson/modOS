@@ -2,6 +2,8 @@
 #define ARCH_IRQ_H
 
 /*
+ * Capability: PROVIDES_EXCLUSIVE ARCH
+ *
  * Layer 0 Standardized Arch-to-Kernel Weak Hooks.
  *
  * Visibility: Layer 0 (arch/, soc/) and Layer 2 (kernel/) overrides.

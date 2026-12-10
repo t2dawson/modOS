@@ -6,7 +6,7 @@
 
 ## 1. Named Category Macros (`modos_define_*`)
 
-Every module directory's `CMakeLists.txt` registers itself using the unified `modos_define_*` category macros (all built atop `modos_define_module`):
+Every module directory's `CMakeLists.txt` registers itself using the unified `modos_define_*` category macros (all built atop `modos_define_module`, supporting optional `PROVIDES <CAP...>` and `PROVIDES_EXCLUSIVE <CAP...>` capability declarations that emit `MOD_HAS_<CAP>` and `MOD_COUNT_<CAP>` in `modos_autoconf.h`):
 
 | Macro | Layer | Purpose |
 | :--- | :--- | :--- |
@@ -23,6 +23,15 @@ Every module directory's `CMakeLists.txt` registers itself using the unified `mo
 
 - **Single-file module:** Can be added directly from a `.conf` via `modos_add_module(path/to/my_driver.c LAYER 3 STATIC)` without needing its own `CMakeLists.txt`.
 - **Multi-file module:** Place a `CMakeLists.txt` (and optional `default.conf`) in the module directory:
+
+```cmake
+# kernel/my_sched/CMakeLists.txt (declaring PROVIDES SCHED so any custom name works)
+modos_define_kernel(
+    NAME my_custom_policy
+    PROVIDES SCHED
+    SOURCES my_policy.c
+)
+```
 
 ```cmake
 # drivers/my_sensor/CMakeLists.txt
@@ -47,7 +56,7 @@ modos_define_kernel(
 
 ### A. `MOD_FUNC_IMPL(contract_fn, impl_fn)` (Zero Wrapper Overhead at `-O0`)
 
-Instead of forcing identical internal function names or emitting thin forwarding functions at `-O0`, Layers 0–2 use `MOD_FUNC_IMPL` from `include/arch/module_abi.h` (`extern __typeof__(contract_fn) contract_fn __attribute__((alias(#impl_fn)))`, C and C++20 compatible):
+Instead of forcing identical internal function names or emitting thin forwarding functions at `-O0`, Layers 0–2 use `MOD_FUNC_IMPL` from layer-agnostic `include/common/module.h` (`extern __typeof__(contract_fn) contract_fn __attribute__((alias(#impl_fn)))`, C and C++20 compatible):
 
 ```c
 /* Contract in include/hal/hal_cpu.h:
@@ -58,7 +67,7 @@ static void cm3_wfi_idle(void)
     __arch_wfi();
 }
 
-/* Type-checked via typeof() at compile time; zero wrapper overhead even at -O0. */
+/* Type-checked via __typeof__() at compile time; zero wrapper overhead even at -O0. */
 MOD_FUNC_IMPL(hal_cpu_idle, cm3_wfi_idle);
 ```
 
@@ -66,8 +75,8 @@ If `cm3_wfi_idle` does not match `hal_cpu_idle`'s exact signature, compilation f
 
 ### B. Optional Hooks (`__attribute__((weak))`) & Capability Pass-Throughs
 
-- **Weak arch-to-kernel hooks:** Layer 0/1 defines `__attribute__((weak))` hooks (`__arch_on_tick`, `__arch_on_reschedule`, `__arch_on_syscall`) so builds without a scheduler or syscall handler link cleanly with zero stubs.
-- **Capability pass-throughs (`ARCH_HAS_*`, `MOD_MODULE_*`):** When `MOD_HAL=none`, `MOD_MM=none`, or `MOD_ALLOC=none`, headers in `include/` use `MOD_MODULE_*` flags to expose `static inline` pass-throughs or no-ops.
+- **Weak arch-to-kernel hooks & Layer 1 bridge:** Layer 0 defines `__attribute__((weak))` hooks (`__arch_on_tick`, `__arch_on_reschedule`, `__arch_on_syscall`) bridged through Layer 1 (`hal_on_tick`, `hal_on_reschedule`) into Layer 2 `.c` files via `MOD_FUNC_IMPL(...)` (and when `MOD_HAS_HAL_CPU == 0`, the Layer 2 `.c` file aliases `__arch_on_*` directly—never inside a multi-included header and never including `arch/irq.h`).
+- **Capability pass-throughs (`ARCH_HAS_*`, `MOD_HAS_*`):** When a capability (`HAL_CPU`, `HAL_UART`, `HAL_MEM`, `TIME`, `IO`, `DEVICE`, `SCHED`, `ALLOC`) is not provided by any active module (`MOD_HAS_<CAP> == 0`), headers expose `static inline` pass-throughs or stubs.
 
 ### C. Opt-In `ops` Adapters & Hierarchical Composite Schedulers (`sched_composite`)
 
@@ -96,14 +105,15 @@ typedef struct sched_ops {
 ```c
 /* drivers/my_uart.c */
 #include <stddef.h>
+#include "common/module.h"
 #include "hal/hal_uart.h"
 #include "kernel/internal/device.h"
-#include "kernel/internal/module.h"
 
 static int my_uart_init(void) { hal_uart_init(); return 0; }
 
-static int my_uart_write(const void *buf, size_t len)
+static int my_uart_write(void *priv, const void *buf, size_t len)
 {
+    (void)priv;
     if (buf == NULL) {
         return -1;
     }
@@ -116,6 +126,7 @@ static int my_uart_write(const void *buf, size_t len)
 
 static const k_device_t my_uart_dev = {
     .name  = "uart1",
+    .priv  = NULL,
     .init  = my_uart_init,
     .write = my_uart_write,
 };
@@ -182,8 +193,9 @@ extern "C" {
 #[repr(C)]
 pub struct KDevice {
     pub name: *const c_char,
+    pub priv_data: *mut core::ffi::c_void,
     pub init: Option<extern "C" fn() -> i32>,
-    pub write: Option<extern "C" fn(*const core::ffi::c_void, usize) -> i32>,
+    pub write: Option<extern "C" fn(*mut core::ffi::c_void, *const core::ffi::c_void, usize) -> i32>,
 }
 
 #[export_name = "rust_sensor_init"]

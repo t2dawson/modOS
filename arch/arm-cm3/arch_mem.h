@@ -2,6 +2,8 @@
 #define ARCH_ARM_CM3_MEM_H
 
 /*
+ * Capability: PROVIDES_EXCLUSIVE ARCH
+ *
  * Layer 0 Architecture Primitives: ARM Cortex-M3 Memory Protection.
  *
  * Layer boundary: Uses ONLY standard <stddef.h> and <stdint.h> types.

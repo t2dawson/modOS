@@ -2,6 +2,8 @@
 #define SOC_LM3S6965_UART_H
 
 /*
+ * Capability: PROVIDES_EXCLUSIVE SOC
+ *
  * Layer 0 SoC Serial Primitives: LM3S6965 UART0.
  *
  * Stateless, silicon-accurate MMIO primitives used by Layer 1 (hal/hal_uart.c).

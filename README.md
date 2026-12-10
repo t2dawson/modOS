@@ -2,7 +2,7 @@
 
 **modOS** is a systems and embedded operating system built around one core philosophy: **"Everything is a module."**
 
-Only the canonical `include/` C interface contracts and the irreducible Layer 0 hardware boot chain (`soc/startup.c` reset vector, `board/linker.ld` + `board_config.h`, `runtime`, and `arch` ISA flags) are permanent. Every implementation module across Layers 0–4 (`context.s`, `hal/cpu`, `hal/uart`, `kernel`, `scheduler`, `mm`, `alloc`, `drivers`, `app`, `loader`) can be swapped, invented without editing core CMake scripts, written in **C, C++20, or `#![no_std]` Rust** (and `runtime` in Assembly, C, C++20, or `#![no_std]` Rust), or **removed completely** (`MOD_HAL=none`, `MOD_KERNEL=none`, `MOD_MM=none`) via composable `.conf` files—with zero `#ifdef` spaghetti and zero function-call overhead.
+Only the canonical `include/` C interface contracts (`common/`, `arch/`, `soc/`, `board/`, `hal/`, `kernel/`) and the irreducible Layer 0 BSP hardware boot chain (`arch/`, `soc/`, `boards/`, `runtime/`) are permanent. Every implementation module across Layers 0–4 (`context.s`, `hal/cpu`, `hal/uart`, `kernel`, `scheduler`, `mm`, `alloc`, `drivers`, `app`, `loader`) can be swapped, shipped as source (`.c`, `.cpp`, `.rs`, `.s`) or pre-compiled binary drops (`.a`, `.elf`, `.so`), invented without editing core CMake scripts, or **removed completely** (`MOD_HAL=none`, `MOD_KERNEL=none`, `MOD_MM=none`) via composable `.conf` files—with zero `#ifdef` spaghetti and zero function-call overhead.
 
 ---
 
@@ -23,17 +23,18 @@ Layer 2: Kernel Core (kernel/: boot_*, sched_*, mm_*, vfs, hv) [modos_kernel]
 Layer 1: Hardware Abstraction (hal/cpu, hal/uart, or inline)      [modos_hal]
    |  C wrappers or static inline pass-throughs (MOD_HAL=none)
    v
-Layer 0: Silicon & Startup (arch/, soc/, boards/, runtime)       [modos_arch]
+Layer 0: Silicon & BSP Startup (arch/, soc/, boards/, runtime/)   [modos_arch]
 ```
 
 ```text
 modOS/
 ├── cmake/      # Unified module & .conf engine (modos_module.cmake, modos_config.cmake)
-├── include/    # Canonical cross-layer C contracts (arch/, hal/, kernel/public/, kernel/internal/)
+├── include/    # Canonical C contracts (common/, arch/, soc/, board/, hal/, kernel/)
 ├── configs/    # Composable .conf presets (boards/, profiles/, lm3s6965_*.conf)
-├── arch/       # Layer 0: common/ (runtime), arm-cm3/ (startup.c, conditional context.s)
-├── soc/        # Layer 0: SoC MMIO register maps & stateless primitives (lm3s6965/)
-├── boards/     # Layer 0: board CMakeLists.txt, board_config.h, linker.ld (lm3s6965evb/)
+├── arch/       # Layer 0 BSP: CPU architecture startup & conditional context.s (arm-cm3/)
+├── soc/        # Layer 0 BSP: SoC MMIO register maps & stateless primitives (lm3s6965/)
+├── boards/     # Layer 0 BSP: board.cmake, board_config.h, linker.ld (lm3s6965evb/)
+├── runtime/    # Layer 0 BSP: language-agnostic .data/.bss + .mod_init startup (runtime.c)
 ├── hal/        # Layer 1: granular HAL modules (cpu/, mem/, uart/ — independently removable)
 ├── kernel/     # Layer 2: boot_rtos/, boot_baremetal/, sched_rr/, device/, io/ (or MOD_KERNEL=none)
 ├── drivers/    # Layer 3: auto-registered device drivers (.mod_init.2 / .mod_meta)
