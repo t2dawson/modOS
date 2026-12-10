@@ -22,7 +22,7 @@ include("${CMAKE_SOURCE_DIR}/cmake/modos_module.cmake")
 # Core capabilities always emitted (1/0 + count) in modos_autoconf.h.
 set(_MODOS_CORE_CAPS
     ARCH SOC BOARD RUNTIME
-    HAL_CPU HAL_UART HAL_MEM
+    HAL_CPU HAL_TIMER HAL_MEM HAL_BUS HAL_UART
     TIME SCHED DEVICE IO ALLOC MM
 )
 
@@ -556,7 +556,7 @@ endfunction()
 # -----------------------------------------------------------------------------
 # Stage Private _passthru/ Symlinks for Omitted HAL Capabilities
 #
-# Driven strictly by declared HAL PROVIDES capabilities (HAL_CPU, HAL_MEM,
+# Driven strictly by declared HAL capabilities (HAL_CPU, HAL_TIMER, HAL_MEM,
 # HAL_UART). Layer 4 NEVER receives _passthru/ links because omitted IO and
 # TIME capabilities use self-contained inline fallbacks.
 # -----------------------------------------------------------------------------
@@ -570,18 +570,19 @@ function(modos_stage_passthru_headers)
     get_property(_soc_dir   GLOBAL PROPERTY MODOS_SOC_INC_DIR)
     get_property(_board_dir GLOBAL PROPERTY MODOS_BOARD_INC_DIR)
 
-    _modos_has_cap(HAL_CPU  _has_hal_cpu)
-    _modos_has_cap(HAL_MEM  _has_hal_mem)
-    _modos_has_cap(HAL_UART _has_hal_uart)
+    _modos_has_cap(HAL_CPU   _has_hal_cpu)
+    _modos_has_cap(HAL_TIMER _has_hal_timer)
+    _modos_has_cap(HAL_MEM   _has_hal_mem)
+    _modos_has_cap(HAL_UART  _has_hal_uart)
 
     # Layers 1..3 get _passthru/ links ONLY for omitted HAL capabilities.
     foreach(_lvl IN ITEMS 1 2 3)
         set(_pt "${_inc_root}/layer${_lvl}/_passthru")
-        if(NOT _has_hal_cpu OR NOT _has_hal_mem)
+        if(NOT _has_hal_cpu OR NOT _has_hal_timer OR NOT _has_hal_mem)
             file(MAKE_DIRECTORY "${_pt}")
             file(CREATE_LINK "${_arch_dir}" "${_pt}/arch" SYMBOLIC)
         endif()
-        if(NOT _has_hal_cpu)
+        if(NOT _has_hal_cpu OR NOT _has_hal_timer)
             file(MAKE_DIRECTORY "${_pt}")
             file(CREATE_LINK "${_board_dir}" "${_pt}/board" SYMBOLIC)
         endif()

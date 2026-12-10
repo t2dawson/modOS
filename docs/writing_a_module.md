@@ -76,11 +76,14 @@ If `cm3_wfi_idle` does not match `hal_cpu_idle`'s exact signature, compilation f
 ### B. Optional Hooks (`__attribute__((weak))`) & Capability Pass-Throughs
 
 - **Weak arch-to-kernel hooks & Layer 1 bridge:** Layer 0 defines `__attribute__((weak))` hooks (`__arch_on_tick`, `__arch_on_reschedule`, `__arch_on_syscall`) bridged through Layer 1 (`hal_on_tick`, `hal_on_reschedule`) into Layer 2 `.c` files via `MOD_FUNC_IMPL(...)` (and when `MOD_HAS_HAL_CPU == 0`, the Layer 2 `.c` file aliases `__arch_on_*` directly—never inside a multi-included header and never including `arch/irq.h`).
-- **Capability pass-throughs (`ARCH_HAS_*`, `MOD_HAS_*`):** When a capability (`HAL_CPU`, `HAL_UART`, `HAL_MEM`, `TIME`, `IO`, `DEVICE`, `SCHED`, `ALLOC`) is not provided by any active module (`MOD_HAS_<CAP> == 0`), headers expose `static inline` pass-throughs or stubs.
+- **Capability pass-throughs & annotations (`ARCH_HAS_*`, `MOD_HAS_*`):** Every `include/` contract header documents its governing capability token at the top of the file (`/* Capability: PROVIDES_EXCLUSIVE HAL_CPU */` or `/* Capability: PROVIDES HAL_UART (multi-instance) */`). When a capability (`HAL_CPU`, `HAL_TIMER`, `HAL_MEM`, `HAL_UART`, `TIME`, `IO`, `DEVICE`, `SCHED`, `ALLOC`) is not provided by any active module (`MOD_HAS_<CAP> == 0`), headers expose `static inline` pass-throughs or stubs.
 
-### C. Opt-In `ops` Adapters & Hierarchical Composite Schedulers (`sched_composite`)
+### C. Opt-In `ops` Adapters: Generic HAL Buses (`hal_bus_ops_t`) & Composite Schedulers (`sched_composite`)
 
-Polymorphic subsystems use plain C `ops` tables (`k_device_t`, `hal_ops_t`, `sched_ops_t`). For scheduling, `sched_composite` chains independent `sched_ops_t` policies in priority order without monolithic `#ifdef` bloat:
+Polymorphic subsystems use plain C `ops` tables (`hal_bus_ops_t`, `k_device_t`, `sched_ops_t`) rather than per-peripheral kernel wrappers:
+
+- **Multi-Instance Peripheral Bus HALs (`include/hal/hal_bus.h`):** Byte-stream and transaction bus HALs (`hal/uart`, `hal/i2c`, `hal/spi`, `hal/can`, `hal/usb_cdc`) declare additive `PROVIDES HAL_<TYPE> HAL_BUS` and register named `hal_bus_dev_t` instances (`"uart0"`, `"i2c1"`, `"spi0"`) via `MOD_INIT_EARLY` (`hal_bus_register`), allowing Layer 2 and Layer 3 to look up any active bus via `hal_bus_find(name)` uniformly through `hal_bus_ops_t` (`init`, `write`, `read`, `xfer`, `ctrl`).
+- **Hierarchical Composite Schedulers (`sched_composite`):** Chains independent `sched_ops_t` policies in priority order without monolithic `#ifdef` bloat:
 
 ```c
 typedef struct sched_ops {

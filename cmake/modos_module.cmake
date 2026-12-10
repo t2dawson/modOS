@@ -471,13 +471,10 @@ function(modos_define_module)
                 "$<$<OR:$<COMPILE_LANGUAGE:C>,$<COMPILE_LANGUAGE:CXX>>:SHELL:-include ${CMAKE_BINARY_DIR}/modos_inc/modos_autoconf.h>"
             )
 
-            # Layer 0 (vector table/.isr_vector) and Layers 2/3/4 (.mod_init.* constructors &
-            # weak main()) link under --whole-archive so unreferenced entries are preserved.
-            if(MOD_LAYER EQUAL 1)
-                set_property(GLOBAL APPEND PROPERTY MODOS_STATIC_LIBS "${_target}")
-            else()
-                set_property(GLOBAL APPEND PROPERTY MODOS_WHOLE_ARCHIVE_LIBS "${_target}")
-            endif()
+            # Link active static module archives under --whole-archive so Layer 0
+            # (.isr_vector), Layer 1 (MOD_INIT_EARLY bus HALs), and Layers 2/3/4
+            # (.mod_init.* constructors & weak main()) are never dropped by ld.
+            set_property(GLOBAL APPEND PROPERTY MODOS_WHOLE_ARCHIVE_LIBS "${_target}")
             foreach(_rl IN LISTS _rust_libs)
                 set_property(GLOBAL APPEND PROPERTY MODOS_WHOLE_ARCHIVE_LIBS "${_rl}")
             endforeach()

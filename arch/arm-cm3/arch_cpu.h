@@ -162,6 +162,29 @@ static inline void __arch_handle_timer_irq(void)
 	}
 }
 
+static inline void __arch_timer_oneshot(uint32_t reload)
+{
+	/* Stage 3 tickless hook: program next SysTick expiry interval (24-bit max). */
+	if (reload > SYSTICK_RVR_MAX) {
+		reload = SYSTICK_RVR_MAX;
+	}
+
+	SYSTICK->CSR = 0U;
+	SYSTICK->RVR = reload;
+	SYSTICK->CVR = 0U;
+	SYSTICK->CSR = SYSTICK_CSR_ENABLE_Msk |
+	               SYSTICK_CSR_TICKINT_Msk |
+	               SYSTICK_CSR_CLKSOURCE_Msk;
+}
+
+static inline uint32_t __arch_timer_elapsed_cycles(void)
+{
+	/* SysTick counts down from RVR to 0; elapsed cycles = RVR - current CVR. */
+	uint32_t rvr = SYSTICK->RVR & SYSTICK_RVR_MAX;
+	uint32_t cvr = SYSTICK->CVR & SYSTICK_RVR_MAX;
+	return (rvr >= cvr) ? (rvr - cvr) : 0U;
+}
+
 static inline uintptr_t *__arch_stack_init(uintptr_t *stack_top,
                                             void (*entry)(void),
                                             void (*exit_handler)(void))

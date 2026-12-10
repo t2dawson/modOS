@@ -21,6 +21,7 @@ typedef struct {
 	volatile const uint32_t FR; /* 0x18: UART Flag Register (read-only status). */
 } uart_regs_t;
 
+#define UART_FR_RXFE_Msk (1UL << 4) /* FR bit 4: Receive FIFO Empty. */
 #define UART_FR_TXFF_Msk (1UL << 5) /* FR bit 5: Transmit FIFO Full. */
 
 #define UART0 ((uart_regs_t *)UART0_BASE_ADDR)

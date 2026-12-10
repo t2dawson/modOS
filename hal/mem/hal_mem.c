@@ -1,4 +1,6 @@
 /*
+ * Capability: PROVIDES_EXCLUSIVE HAL_MEM
+ *
  * Layer 1 HAL Memory Domain Implementation.
  *
  * Layer boundary: Depends ONLY on Layer 0 (arch_mem.h) and Layer 1 contracts

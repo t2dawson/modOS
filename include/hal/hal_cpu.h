@@ -1,36 +1,52 @@
 #ifndef HAL_CPU_H
 #define HAL_CPU_H
 
-#include <stdint.h>
-
-#include "modos_autoconf.h"
-
 /*
- * Layer 1 Hardware Abstraction Contract: CPU, Timers, and Context Switching.
+ * Capability: PROVIDES_EXCLUSIVE HAL_CPU
+ *
+ * Layer 1 Hardware Abstraction Contract: Core CPU, IRQs, & Context Bridge.
  *
  * Visibility: Layer 1 (hal/), Layer 2 (kernel/), and Layer 3 (drivers/).
  * Layer 4 applications must never include this header directly.
  *
- * Granular removability:
- *   - When MOD_MODULE_HAL_CPU (or MOD_MODULE_HAL) is enabled, emits normal
- *     extern declarations backed by hal/hal_cpu.c.
- *   - When omitted, provides zero-overhead static inline pass-throughs
- *     directly to Layer 0 __arch_* primitives via the staged _passthru/ tree.
+ * Adjacent-layer bridging:
+ *   - Layer 2 (kernel/time, kernel/sched_*) implements hal_on_tick() and
+ *     hal_on_reschedule() inside its own .c file via MOD_FUNC_IMPL(...) without
+ *     ever including Layer 0 arch/irq.h.
+ *   - When MOD_HAS_HAL_CPU == 1, hal/cpu/hal_cpu.c bridges Layer 0
+ *     __arch_on_tick() / __arch_on_reschedule() to hal_on_tick() /
+ *     hal_on_reschedule().
+ *   - When MOD_HAS_HAL_CPU == 0 (MOD_HAL=none), static inline pass-throughs
+ *     forward hal_* calls directly to Layer 0 __arch_* primitives, and the
+ *     active Layer 2 .c module binds __arch_on_* directly (never inside a
+ *     multi-included header).
  */
+
+#include <stdint.h>
+
+#include "hal/hal_timer.h"
+#include "modos_autoconf.h"
+
+#if defined(MOD_HAS_HAL_CPU) && MOD_HAS_HAL_CPU
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* Matches native CPU status register width (32-bit on ARMv7-M, 64-bit on RV64). */
 typedef uintptr_t hal_irq_state_t;
 typedef void (*hal_task_entry_t)(void);
-typedef void (*hal_timer_cb_t)(void);
 
-#if defined(MOD_MODULE_HAL_CPU) || defined(MOD_MODULE_HAL)
+/* Layer 1 -> Layer 2 callback contracts bridged from Layer 0 traps/IRQs. */
+void hal_on_tick(void);
+void hal_on_reschedule(void);
 
 /* Core CPU setup and low-power idle. */
 void hal_cpu_init(void);
 void hal_cpu_idle(void);
 
-/* Preemptive tick timer (invoking on_tick from timer IRQ) and context switch. */
-void hal_timer_init(uint32_t tick_hz, hal_timer_cb_t on_tick);
+/* Deferred context-switch / reschedule request. */
+void hal_trigger_reschedule(void);
 void hal_trigger_context_switch(void);
 
 /* Critical section interrupt masking. */
@@ -42,10 +58,23 @@ uintptr_t *hal_stack_init(uintptr_t *stack_top, hal_task_entry_t entry,
                           hal_task_entry_t exit_handler);
 __attribute__((noreturn)) void hal_start_first_task(void);
 
-#else /* Granular pass-through: hal_cpu omitted -> inline to Layer 0 __arch_*. */
+#ifdef __cplusplus
+}
+#endif
+
+#else /* Granular pass-through: HAL_CPU omitted -> inline to Layer 0 __arch_*. */
 
 #include "_passthru/arch/arch_cpu.h"
-#include "_passthru/board/board_config.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef uintptr_t hal_irq_state_t;
+typedef void (*hal_task_entry_t)(void);
+
+void hal_on_tick(void);
+void hal_on_reschedule(void);
 
 static inline void hal_cpu_init(void)
 {
@@ -57,24 +86,14 @@ static inline void hal_cpu_idle(void)
 	__arch_wfi();
 }
 
-static inline void hal_timer_init(uint32_t tick_hz, hal_timer_cb_t on_tick)
+static inline void hal_trigger_reschedule(void)
 {
-	if (tick_hz == 0U) {
-		return;
-	}
-
-	uint32_t cycles = BOARD_SYSCLK_HZ / tick_hz;
-	uint32_t reload = (cycles == 0U) ? 0U : cycles - 1U;
-	if (reload > ARCH_TIMER_MAX_RELOAD) {
-		reload = ARCH_TIMER_MAX_RELOAD;
-	}
-
-	__arch_timer_start(reload, on_tick);
+	__arch_trigger_reschedule();
 }
 
 static inline void hal_trigger_context_switch(void)
 {
-	__arch_trigger_context_switch();
+	__arch_trigger_reschedule();
 }
 
 static inline hal_irq_state_t hal_irq_save(void)
@@ -99,6 +118,10 @@ static inline __attribute__((noreturn)) void hal_start_first_task(void)
 	__arch_start_first_task();
 }
 
-#endif /* MOD_MODULE_HAL_CPU */
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* MOD_HAS_HAL_CPU */
 
 #endif /* HAL_CPU_H */

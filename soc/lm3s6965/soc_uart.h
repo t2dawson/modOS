@@ -32,4 +32,18 @@ static inline void __soc_uart_putc(char c)
 	UART0->DR = (uint32_t)c;
 }
 
+static inline int __soc_uart_getc(void)
+{
+	/*
+	 * Non-blocking RX poll: check UART Flag Register RXFE (bit 4) and return -1
+	 * immediately when the 16-byte hardware RX FIFO is empty; otherwise return
+	 * the received 8-bit character (0..255).
+	 */
+	if ((UART0->FR & UART_FR_RXFE_Msk) != 0U) {
+		return -1;
+	}
+
+	return (int)(UART0->DR & 0xFFUL);
+}
+
 #endif /* SOC_LM3S6965_UART_H */

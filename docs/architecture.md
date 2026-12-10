@@ -26,7 +26,9 @@ Layer 0: Silicon & BSP Startup (arch/, soc/, boards/, runtime/) [modos_arch]
 
 Each layer supports multiple independent modules rather than monolithic per-layer blobs:
 - **Layer 0 (BSP):** `arch/*` (`PROVIDES_EXCLUSIVE ARCH`), `soc/*` (`PROVIDES_EXCLUSIVE SOC`), `boards/*` (`PROVIDES_EXCLUSIVE BOARD`), `runtime/` (`PROVIDES_EXCLUSIVE RUNTIME`)
-- **Layer 1:** `hal/cpu`, `hal/uart`, `hal/mem`
+- **Layer 1 (HAL):**
+  - *Exclusive core system HALs:* `hal/cpu` (`PROVIDES_EXCLUSIVE HAL_CPU`), `hal/mem` (`PROVIDES_EXCLUSIVE HAL_MEM`), and portable `hal/timer` (`PROVIDES_EXCLUSIVE HAL_TIMER` via `include/hal/hal_timer.h`).
+  - *Multi-instance peripheral bus HALs:* `hal/uart` (`PROVIDES HAL_UART HAL_BUS`), plus future `hal/i2c`, `hal/spi`, `hal/can`, `hal/usb_cdc` (`PROVIDES HAL_I2C/HAL_SPI/... HAL_BUS`), all exposing one uniform `hal_bus_ops_t` interface (`include/hal/hal_bus.h`, registered during `MOD_INIT_EARLY` via `hal_bus_register()` and queried via `hal_bus_find()`) so Layer 2's generic bus router and Layer 3 drivers bind to `"uart0"`, `"i2c1"`, `"spi0"`, etc. without per-peripheral kernel wrappers.
 - **Layer 2:** `kernel/boot_rtos`, `kernel/boot_baremetal`, `kernel/time`, `kernel/sched_rr`, `kernel/sched_composite`, `kernel/device`, `kernel/io`, `kernel/mm_sv39`, `kernel/vfs`, `kernel/hv`, `kernel/alloc`
 - **Layer 3:** `drivers/*` (e.g., `drivers/uart_lm3s`)
 - **Layer 4:** `apps/*` / `examples/*`
@@ -61,7 +63,7 @@ Every implementation module above the irreducible boot chain is independently sw
 | Module | Option / Granularity | When Enabled | When Removed (`none` / omitted) |
 | :--- | :--- | :--- | :--- |
 | **Context Switch** | `context.s` | Built into `modos_arch` for task switching | Omitted in `MOD_KERNEL=none` and `baremetal` |
-| **Granular HAL** | `MOD_HAL` / `hal/cpu`, `hal/uart` | Builds active HAL units into `libmodos_hal.a` | Omitting `hal/uart` while keeping `hal/cpu` turns `include/hal/hal_uart.h` into a `static inline` pass-through to `__soc_uart_*`; `MOD_HAL=none` removes `libmodos_hal.a` entirely |
+| **Granular HAL** | `hal/cpu`, `hal/mem`, `hal/timer` (`PROVIDES_EXCLUSIVE`); `hal/uart`, `hal/i2c`, `hal/spi` (`PROVIDES` + `hal_bus.h`) | Builds active HAL units and registers peripheral buses (`"uart0"`, etc.) via `MOD_INIT_EARLY` | Omitting any HAL unit (`MOD_HAS_HAL_* == 0`) turns its `include/hal/*.h` contract into zero-overhead `static inline` pass-throughs to `__arch_*` / `__soc_*` |
 | **Kernel** | `MOD_KERNEL` | `rtos` or `baremetal` builds `libmodos_kernel.a` | `MOD_KERNEL=none`: `runtime` runs `.mod_init` and `device.h` / `io.h` bind via `static inline` so `Layer 0 + drivers + app` runs with zero kernel or HAL |
 | **Scheduler** | `MOD_SCHEDULER` | `rr`, `composite`, or custom `MOD_SCHEDULER_SRC` | `MOD_SCHEDULER=none`: valid in `baremetal` and `none` |
 | **Memory Mgmt** | `MOD_MM` | `mpu` or `mmu` (`Sv39`) enforcement | `MOD_MM=none`: `hal_mem_init()` / `hal_mem_switch()` expand to `static inline` no-ops |

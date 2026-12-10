@@ -1,9 +1,10 @@
-# Layer 1 Granular HAL Module: Memory Protection & Domains (hal_mem)
+# Layer 1 Exclusive System HAL Module: Memory Protection & Domains (hal_mem)
 #
-# Can be included or omitted independently in .conf files. When omitted,
-# include/hal/hal_mem.h compiles as zero-overhead static inline pass-throughs.
+# Claims PROVIDES_EXCLUSIVE HAL_MEM so include/hal/hal_mem.h switches cleanly
+# via MOD_HAS_HAL_MEM and conflicting memory HALs fail at configure time.
 
 modos_define_hal(
     NAME hal_mem
+    PROVIDES_EXCLUSIVE HAL_MEM
     SOURCES hal_mem.c
 )

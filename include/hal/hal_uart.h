@@ -1,33 +1,50 @@
 #ifndef HAL_UART_H
 #define HAL_UART_H
 
-#include "modos_autoconf.h"
-
 /*
- * Layer 1 Hardware Abstraction Contract: Early-Boot / Panic Polled Serial.
+ * Capability: PROVIDES HAL_UART (multi-instance)
+ *
+ * Layer 1 Hardware Abstraction Contract: Polled Serial & Multi-Instance UART Bus.
  *
  * Visibility: Layer 1 (hal/), Layer 2 (kernel/), and Layer 3 (drivers/).
+ * Layer 4 applications must never include this header directly.
  *
- * Granular removability:
- *   - When MOD_MODULE_HAL_UART (or MOD_MODULE_HAL) is enabled, emits normal
- *     extern declarations backed by hal/hal_uart.c.
- *   - When omitted, provides static inline pass-throughs directly to Layer 0
- *     __soc_uart_* primitives, including multi-call hal_uart_puts() with
- *     \n -> \r\n normalization and optional CONFIG_UART_IRQ_SAFE locking.
+ * Capability-gated removability (MOD_HAS_HAL_UART):
+ *   - When a module providing HAL_UART is active (`MOD_HAS_HAL_UART == 1`),
+ *     emits extern declarations for direct early-boot/panic serial primitives
+ *     AND auto-registers named UART bus instances (e.g. `"uart0"`) into
+ *     `include/hal/hal_bus.h` during `MOD_INIT_EARLY` (`.mod_init.1`).
+ *   - When omitted (`MOD_HAS_HAL_UART == 0`), provides zero-overhead `static inline`
+ *     pass-throughs directly to Layer 0 `__soc_uart_*` primitives.
  */
 
-#if defined(MOD_MODULE_HAL_UART) || defined(MOD_MODULE_HAL)
+#include "modos_autoconf.h"
+
+#if defined(MOD_HAS_HAL_UART) && MOD_HAS_HAL_UART
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 void hal_uart_init(void);
 void hal_uart_putc(char c);
+int hal_uart_getc(void);
 void hal_uart_puts(const char *s);
 
-#else /* Granular pass-through: hal_uart omitted -> inline to Layer 0 __soc_uart_*. */
+#ifdef __cplusplus
+}
+#endif
+
+#else /* Granular pass-through: HAL_UART omitted -> inline to Layer 0 __soc_uart_*. */
 
 #include <stddef.h>
 
-#include "hal_cpu.h"
+#include "hal/hal_cpu.h"
 #include "_passthru/soc/soc_uart.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 static inline void hal_uart_init(void)
 {
@@ -37,6 +54,11 @@ static inline void hal_uart_init(void)
 static inline void hal_uart_putc(char c)
 {
 	__soc_uart_putc(c);
+}
+
+static inline int hal_uart_getc(void)
+{
+	return __soc_uart_getc();
 }
 
 static inline void hal_uart_puts(const char *s)
@@ -61,6 +83,10 @@ static inline void hal_uart_puts(const char *s)
 #endif
 }
 
-#endif /* MOD_MODULE_HAL_UART */
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* MOD_HAS_HAL_UART */
 
 #endif /* HAL_UART_H */

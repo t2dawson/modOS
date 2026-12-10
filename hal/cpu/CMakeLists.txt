@@ -1,9 +1,11 @@
-# Layer 1 Granular HAL Module: CPU, Timer & IRQ Primitives (hal_cpu)
+# Layer 1 Exclusive System HAL Module: Core CPU, IRQ & Context Bridge (hal_cpu)
 #
-# Can be included or omitted independently in .conf files. When omitted,
-# include/hal/hal_cpu.h compiles as zero-overhead static inline pass-throughs.
+# Claims PROVIDES_EXCLUSIVE HAL_CPU so include/hal/hal_cpu.h switches between
+# compiled symbols (MOD_HAS_HAL_CPU == 1) and static inline pass-throughs, and
+# two CPU HAL modules can never collide.
 
 modos_define_hal(
     NAME hal_cpu
+    PROVIDES_EXCLUSIVE HAL_CPU
     SOURCES hal_cpu.c
 )
